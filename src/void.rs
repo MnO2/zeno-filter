@@ -18,7 +18,8 @@
 //!
 //! Open intervals are nested and have distinct lengths, so the stack never holds
 //! more than [`STACK`] entries. Neither pass ever raises a count, and shorter
-//! counts never need more slots, so cleaning up cannot fail.
+//! counts never need more slots, so cleaning up cannot run out of room. It fails
+//! only on a run that does not decode, and looks for one before it writes.
 //!
 //! While the table cannot grow, [`remove_shortest`] deletes a void from all runs
 //! it covers instead. Apart from finding the void it visits only runs whose marks
@@ -26,6 +27,7 @@
 //! covered it.
 
 use crate::codec::{mask, Marks};
+use crate::error::Error;
 use crate::geometry::Geometry;
 use crate::runs::Entries;
 use crate::table::{Place, Run, Table};
@@ -33,12 +35,13 @@ use crate::table::{Place, Run, Table};
 /// Nesting bound: one open interval length per quotient bit, plus one.
 const STACK: usize = 42;
 
-/// Reads the marker section of a run. Returns its first slot as well.
-pub(crate) fn read_marks(table: &Table, run: Run) -> (usize, Marks) {
+/// Reads the marker section of a run. Returns its first slot as well, or `None` if
+/// the run does not decode.
+pub(crate) fn read_marks(table: &Table, run: Run) -> Option<(usize, Marks)> {
     let mut it = Entries::new(table, run.start, run.end);
     it.by_ref().for_each(drop);
     let marks = it.marks();
-    (it.at, marks)
+    (!it.broken).then_some((it.at, marks))
 }
 
 /// Replaces the marker section of `run`, which starts at `at`. Returns the change
@@ -52,7 +55,7 @@ pub(crate) fn write_marks(
     run: Run,
     at: usize,
     marks: Marks,
-) -> Result<i64, crate::error::Error> {
+) -> Result<i64, Error> {
     let new = marks.encode(table.w());
     let old = run.end + 1 - at;
     let place = Place {
@@ -99,10 +102,20 @@ impl Editor<'_> {
         }
     }
 
-    /// Lowers marks in place.
+    /// Marks of a run that is known to decode.
+    fn marks(&self, slot: usize) -> Marks {
+        let read = read_marks(self.table, self.run(slot));
+        debug_assert!(read.is_some(), "malformed run at {slot}");
+        read.map_or_else(Marks::default, |(_, marks)| marks)
+    }
+
+    /// Lowers marks in place. A run that does not decode is left as it is, so its
+    /// digests keep answering "maybe".
     fn lower(&mut self, slot: usize, f: impl FnOnce(&mut Marks)) {
         let run = self.run(slot);
-        let (at, old) = read_marks(self.table, run);
+        let Some((at, old)) = read_marks(self.table, run) else {
+            return;
+        };
         let mut new = old;
         f(&mut new);
         if new != old {
@@ -122,28 +135,46 @@ impl Editor<'_> {
 
 /// Deletes the shortest void of more than one quotient that covers `quotient`
 /// from all its runs. Requires exact marks and leaves them exact. Returns the
-/// change in marker slots, or `None` if there is no such void.
-pub(crate) fn remove_shortest(table: &mut Table, geo: &Geometry, quotient: u64) -> Option<i64> {
+/// change in marker slots.
+///
+/// # Errors
+///
+/// [`Error::NoMatch`] if there is no such void, [`Error::Corrupted`] if a run
+/// needed to find it does not decode. Nothing has changed then.
+pub(crate) fn remove_shortest(
+    table: &mut Table,
+    geo: &Geometry,
+    quotient: u64,
+) -> Result<i64, Error> {
     let marks_at = |i: u64| {
         let slot = geo.slot_of(i) as usize;
         let Place { start, end } = table.find(slot);
-        end.map_or_else(Marks::default, |end| {
-            read_marks(table, Run { slot, start, end }).1
-        })
+        let Some(end) = end else {
+            return Ok(Marks::default());
+        };
+        read_marks(table, Run { slot, start, end })
+            .map(|(_, marks)| marks)
+            .ok_or(Error::Corrupted)
     };
-    let here = marks_at(quotient);
+    let here = marks_at(quotient)?;
     let mut longer = here.ends + here.inside;
     // Blocks of 2^d quotients around it, until one is a void of its own.
-    let d = (1..=u32::from(geo.q)).find(|&d| {
+    let mut d = 0;
+    loop {
+        d += 1;
+        if d > u32::from(geo.q) {
+            return Err(Error::NoMatch);
+        }
         // The end of the block that no larger aligned interval shares, so that
         // everything longer passes through it.
         let block = quotient >> d;
         let probe = block << d | if block & 1 == 0 { mask(d) } else { 0 };
-        let through = marks_at(probe).inside;
-        let found = through < longer;
+        let through = marks_at(probe)?.inside;
+        if through < longer {
+            break;
+        }
         longer = through;
-        found
-    })?;
+    }
     let first = quotient >> d << d;
     let last = first | mask(d);
     let mut ed = Editor {
@@ -157,11 +188,21 @@ pub(crate) fn remove_shortest(table: &mut Table, geo: &Geometry, quotient: u64) 
         ed.lower(slot, |m| m.inside = m.inside.saturating_sub(1));
     }
     ed.lower_ends(last, 1);
-    Some(ed.settled.marker_slots)
+    Ok(ed.settled.marker_slots)
 }
 
 /// Settles every deferred delete. Afterwards all marks are exact.
-pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Settled {
+///
+/// # Errors
+///
+/// [`Error::Corrupted`] if a run does not decode or belongs to no quotient.
+/// Nothing has changed then.
+pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Result<Settled, Error> {
+    let sound =
+        |run: Run| geo.quotient_at(run.slot as u64).is_some() && read_marks(table, run).is_some();
+    if !table.runs().all(sound) {
+        return Err(Error::Corrupted);
+    }
     let mut ed = Editor {
         table,
         geo,
@@ -169,7 +210,7 @@ pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Settled {
     };
     match_deletes(&mut ed);
     recount_inside(&mut ed);
-    ed.settled
+    Ok(ed.settled)
 }
 
 /// Pass 1: right to left, removes consumed ends in pairs.
@@ -185,7 +226,7 @@ fn match_deletes(ed: &mut Editor<'_>) {
             debug_assert!(false, "run at a gap");
             continue;
         };
-        let (_, marks) = read_marks(ed.table, ed.run(slot));
+        let marks = ed.marks(slot);
         // Quotients without a run cannot have lost ends, so each of them saw
         // one delete per open interval.
         let gap = previous - i - 1;
@@ -257,7 +298,7 @@ fn recount_inside(ed: &mut Editor<'_>) {
         while occupied != 0 {
             let slot = u * crate::storage::UNIT + occupied.trailing_zeros() as usize;
             occupied &= occupied - 1;
-            let (_, marks) = read_marks(ed.table, ed.run(slot));
+            let marks = ed.marks(slot);
             if marks.is_empty() {
                 continue;
             }

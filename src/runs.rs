@@ -88,16 +88,18 @@ pub(crate) enum Hit {
 }
 
 /// Codes ascend as remembered bits decrease, so the first match is the longest.
+///
+/// Reads the whole run even so. Taking slots out of one that does not decode can
+/// join its neighbours into something that does, and digests would be lost.
 pub(crate) fn longest_match(table: &Table, start: usize, end: usize, fresh: u64) -> Hit {
     let mut it = Entries::new(table, start, end);
     let w = table.w();
-    if let Some(e) = it.find(|e| covers(e.code, fresh, w)) {
-        return Hit::Entry(e);
-    }
+    let found = it.find(|e| covers(e.code, fresh, w));
+    it.by_ref().for_each(drop);
     let marks = it.marks();
-    if it.broken {
-        Hit::Broken
-    } else {
-        Hit::Marks(it.at, marks)
+    match found {
+        _ if it.broken => Hit::Broken,
+        Some(e) => Hit::Entry(e),
+        None => Hit::Marks(it.at, marks),
     }
 }

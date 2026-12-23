@@ -67,3 +67,4 @@ cargo test --features internals --test lean_vectors
 7. 各層定理以相同的定義銜接，但沒有「Rust 記憶體的每一步都對應模型一步」的單一定理。
 8. 非法刪除（`surplus`）與負載判斷不在模型內，包括何時擴張、何時改為清理。模型只證明清理在任何時候都安全。
 9. 模型的「當場結清」是刪除後掃過全部 quotient 的 `clean`；Rust 的 `remove_shortest` 只找出最短的 void 並改它覆蓋的 run。兩者結果相同只有逐槽測試。
+10. 模型的狀態一律可解碼，沒有損壞的資料。`Error::Corrupted` 的各條路徑（`docs/decisions.md` D15）只有測試。

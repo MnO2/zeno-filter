@@ -163,7 +163,7 @@ fn removes_settle_at_once_when_full() {
         assert!(a.deferred > 0 && !a.settle_at_once);
         a.insert_hash(1).unwrap();
         assert_eq!(a.deferred, 0);
-        b.settle();
+        b.settle().unwrap();
         b.insert_hash(1).unwrap();
         assert_eq!(image(&a), image(&b));
         let mut deferred = 0;
@@ -172,7 +172,7 @@ fn removes_settle_at_once_when_full() {
             assert_eq!(a.deferred, 0);
             b.remove_known_hash(h).unwrap();
             deferred += b.deferred;
-            b.settle();
+            b.settle().unwrap();
             assert_eq!(image(&a), image(&b));
             assert_eq!((a.marker_slots, a.surplus), (b.marker_slots, 0));
         }
@@ -272,7 +272,7 @@ fn short_operation_strings_exhaustively() {
                     residue = false;
                 }
                 _ => {
-                    f.stop_deferring();
+                    f.stop_deferring().unwrap();
                     residue = false;
                 }
             }
@@ -553,7 +553,7 @@ fn illegal_removes_stay_memory_safe() {
                 9..=18 => {
                     let _ = f.remove_known_hash(h);
                 }
-                19 => f.stop_deferring(),
+                19 => f.stop_deferring().unwrap(),
                 _ if f.geo.q < 13 => f.grow_one().unwrap(),
                 _ => {}
             }
@@ -612,7 +612,7 @@ fn validate_detects_damage() {
         .table
         .runs()
         .map(|r| {
-            let (at, m) = void::read_marks(&f.table, r);
+            let (at, m) = void::read_marks(&f.table, r).unwrap();
             (r, at, m)
         })
         .find(|(_, _, m)| m.ends > 0)
@@ -627,4 +627,183 @@ fn validate_detects_damage() {
         f.validate().unwrap_err().kind(),
         InvariantKind::Marker | InvariantKind::Count
     ));
+}
+
+/// Flips every bit of every slot in turn. Passes on each filter in which the run
+/// around that slot no longer decodes, with that run and an undamaged twin.
+fn for_each_damaged_run(
+    build: impl Fn() -> ZenoFilter,
+    mut check: impl FnMut(ZenoFilter, Run, ZenoFilter),
+) -> u32 {
+    let mut cases = 0;
+    let twin = build();
+    for run in twin.table.runs() {
+        for (at, bit) in (run.start..=run.end).flat_map(|at| (0..4).map(move |b| (at, b))) {
+            let mut f = build();
+            f.table.dir.set(at, f.table.get(at) ^ 1 << bit);
+            if void::read_marks(&f.table, run).is_none() {
+                check(f, run, build());
+                cases += 1;
+            }
+        }
+    }
+    cases
+}
+
+/// Voids over four quotients, counters and fresh entries, some in one run, after
+/// removing the oldest `deletes` digests. Also returns the live ones.
+fn mixed_runs(deletes: usize) -> (ZenoFilter, Vec<u64>) {
+    let mut f = new(Config::new(6, 4, 2).with_auto_grow(false));
+    let mut rng = Rng(5);
+    let mut live = Vec::new();
+    for old in [true, false] {
+        for k in 0..20 {
+            let h = match k % 2 {
+                0 if !old => live[k] ^ rng.next() >> 11,
+                _ => rng.next(),
+            };
+            for _ in 0..if k % 5 == 0 { 4 } else { 1 } {
+                f.insert_hash(h).unwrap();
+                live.push(h);
+            }
+        }
+        for _ in 0..if old { 10 } else { 0 } {
+            f.grow_one().unwrap();
+        }
+    }
+    for h in live.drain(..deletes) {
+        f.remove_known_hash(h).unwrap();
+    }
+    (f, live)
+}
+
+/// A run that does not decode stops a doubling and a clean-up before anything
+/// moves, so its digests keep answering "maybe".
+#[test]
+fn growth_refuses_a_damaged_run() {
+    for deletes in [0, 9] {
+        let (f, live) = mixed_runs(deletes);
+        assert_eq!(f.deferred > 0, deletes > 0);
+        let check = |mut f: ZenoFilter, run, _| {
+            // This step moves runs as they are, the next one doubles.
+            f.grow_one().unwrap();
+            let before = (image(&f), f.stats(), f.deferred);
+            assert_eq!(f.grow_one(), Err(Error::Corrupted), "{run:?}");
+            // The same through inserts that need room, with and without growth.
+            f.cfg.load_permille = 1;
+            for auto_grow in [true, false] {
+                f.cfg.auto_grow = auto_grow;
+                let want = if auto_grow || deletes > 0 {
+                    Error::Corrupted
+                } else {
+                    Error::Full
+                };
+                assert_eq!(f.insert_hash(live[0]), Err(want), "{run:?}");
+            }
+            assert_eq!((image(&f), f.stats(), f.deferred), before);
+            assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+        };
+        assert!(for_each_damaged_run(|| mixed_runs(deletes).0, check) > 0);
+    }
+}
+
+/// No delete touches a run that does not decode, even if the digest's own entry
+/// does. Taking it out could make the rest decode as something else.
+#[test]
+fn removes_refuse_a_damaged_run() {
+    for deletes in [0, 9] {
+        let live = mixed_runs(deletes).1;
+        let mut refused = 0;
+        for_each_damaged_run(
+            || mixed_runs(deletes).0,
+            |mut f, run, _| {
+                let before = (image(&f), f.stats(), f.deferred);
+                for &h in &live {
+                    if f.geo.slot_of(f.geo.quotient(h)) as usize == run.slot {
+                        assert_eq!(f.remove_known_hash(h), Err(Error::Corrupted), "{run:?}");
+                        refused += 1;
+                    }
+                }
+                assert_eq!((image(&f), f.stats(), f.deferred), before);
+                assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+            },
+        );
+        assert!(refused > 0);
+    }
+}
+
+/// Deleting a void at once reads the marks of other runs to find it. If one of
+/// them is damaged, the delete is refused or does exactly what it should.
+#[test]
+fn removes_at_once_ignore_no_damage() {
+    let mut rng = Rng(1);
+    let live: Vec<u64> = (0..32).map(|_| rng.next()).collect();
+    // The first half are voids over eight quotients, the rest are entries.
+    let build = || {
+        let mut f = new(Config::new(6, 4, 1).with_auto_grow(false));
+        for (k, &h) in live.iter().enumerate() {
+            for _ in 0..if k == 16 { 6 } else { 0 } {
+                f.grow_one().unwrap();
+            }
+            f.insert_hash(h).unwrap();
+        }
+        f.settle_at_once = true;
+        f
+    };
+    let mut refused = 0;
+    for_each_damaged_run(build, |mut f, run, mut twin| {
+        let others = |f: &ZenoFilter| {
+            let mut runs = image(f);
+            runs.retain(|r| r.0 != run.slot);
+            runs.into_iter().map(|r| (r.0, r.2)).collect::<Vec<_>>()
+        };
+        for &h in &live {
+            if f.geo.slot_of(f.geo.quotient(h)) as usize == run.slot {
+                continue;
+            }
+            match f.remove_known_hash(h) {
+                Ok(()) => twin.remove_known_hash(h).unwrap(),
+                Err(e) => {
+                    assert_eq!(e, Error::Corrupted);
+                    refused += 1;
+                }
+            }
+            assert_eq!(others(&f), others(&twin), "{run:?}");
+            assert_eq!(f.len(), twin.len());
+        }
+    });
+    assert!(refused > 0);
+}
+
+/// A run at a slot that no quotient maps to stops both kinds of growth steps.
+#[test]
+fn growth_refuses_a_run_at_a_gap() {
+    for steps in [1, 3] {
+        let mut f = new(Config::new(6, 6, 4));
+        for k in 0..40u64 {
+            f.insert_hash((k & !1) << 58 | (k & 1) << 57).unwrap();
+        }
+        for _ in 0..steps {
+            f.grow_one().unwrap();
+        }
+        let run = f
+            .table
+            .runs()
+            .find(|r| {
+                let next = r.slot + 1;
+                r.start == r.slot
+                    && r.end > r.start
+                    && next % UNIT != 0
+                    && f.geo.quotient_at(next as u64).is_none()
+            })
+            .unwrap();
+        let (u, lane) = (run.slot / UNIT, run.slot % UNIT);
+        f.table
+            .dir
+            .set_occupied(u, f.table.dir.occupied(u) ^ 0b11 << lane);
+        assert_eq!(f.validate().unwrap_err().kind(), InvariantKind::Gap);
+        let before = (image(&f), f.stats());
+        assert_eq!(f.grow_one(), Err(Error::Corrupted), "steps={steps}");
+        assert_eq!((image(&f), f.stats()), before);
+    }
 }

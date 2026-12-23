@@ -120,3 +120,16 @@
 - 為何不用 4 bytes 或可變長度：上述情況要到更大的表格才會再出現，而每個單位都得再多付 2 bytes。
 - 測試：單元測試把上限降為 255（`storage::SATURATED`），小表格就能走到飽和路徑。真實上限由 `displacement_beyond_the_stored_offset` 驗證，突變 `offset-truncation`、`offset-wraps`、`stale-offset` 都會被它抓到。
 - 證明：`offset_saturation_refines` 改為對任意上限成立，不綁定寬度。
+
+## D15　資料解不開時，擴張、清理與刪除先拒絕
+
+- 問題：規格要求內部 invariant 違反時不可悄悄回 `false`（`docs/01-api.md`）。查詢已照 D7 處理，擴張和清理卻只有 `debug_assert`。release 版會把解不開的部分當成空的寫回去，`grow_one` 回 `Ok`，之後該 run 的 digest 查不到。正常操作走不到這裡，要記憶體損壞或本 crate 另有缺陷才會發生。
+- 選擇：`growth::plan` 在倍增時遇到解不開的 run，或任何一步遇到落在空隙的 run，回 `Error::Corrupted`。此時還沒有寫入任何資料，幾何、標記與答案都不變。
+- 倍增前的清理會改寫標記，早於 `plan`。因此 `void::clean_up` 自己先讀一遍，確認每個 run 都能解碼才動手。
+- 不倍增的步驟原封搬移 run，不解碼，所以仍會成功。損壞的 run 照樣回「可能存在」，到下一次倍增才被拒絕。為此多讀一遍不划算。
+- 不能擴張後的刪除（D13）要讀其他 run 才找得到最短的 void。讀到解不開的 run 時回 `Corrupted`，不再把它當成沒有標記。
+- 刪除原本找到相符的項目就停，不檢查同一個 run 的其餘部分。拿掉一個項目後，前後兩段可能接成同一個代碼，例如 w=4 的 `[1,3,1,1,1,15,4,0]` 去掉 3，就成了能解碼的計數。run 看似復原，受損的 digest 就查不到了。26 種單一位元損壞中有 4 種會如此。現在 `longest_match` 一律讀完整個 run，解不開就回 `Corrupted`。
+- 插入維持原樣，不多讀。新槽的前一個代碼必定較小，後一個必定較大，不會與鄰居相接；原有計數加一也只改動自己的槽。後面解不開的部分仍然解不開。
+- 代價（M4 Pro，修改前後交錯執行 34 輪，中位數）：插入看不出差別，刪除慢 2%～3%（另一次比對，17 輪；偏斜 digest 看不出差別），沒有待清理刪除的擴張約慢 1%。四分之三的 void 待清理時，那一次倍增在 w=4 慢 8%，w=9 慢 15%。
+- 界線：只擋得住解不開的資料。損壞後仍能解碼的內容要靠 `validate` 找出，它也不保證找到全部。
+- 測試：`growth_refuses_a_damaged_run`、`growth_refuses_a_run_at_a_gap`、`removes_at_once_ignore_no_damage`、`removes_refuse_a_damaged_run`，在修改前的引擎上都會失敗。

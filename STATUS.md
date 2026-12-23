@@ -161,6 +161,24 @@
 - growth 基準在 CI 只確認能跑完，數字沒有採用。`docs/benchmarks.md` 仍全部來自 Apple Silicon。
 - `Cargo.toml` 填上 `repository`。`publish = false` 保留，等決定發布再移除。
 
+## 資料損壞時不再悄悄丟掉 digest　2026-12-23
+
+**問題**　release 版的擴張與清理遇到解不開的 run，會把解不開的部分當成空的寫回去，`grow_one` 回 `Ok`，之後該 run 的 digest 查不到。刪除找到相符的項目就停，不管同一個 run 後面是否損壞，拿掉該項目後可能讓 run 又能解碼，受損的 digest 同樣查不到。正常操作走不到這裡，要記憶體損壞或引擎另有缺陷才會發生。
+
+**修正**　倍增與清理在寫入任何資料之前先檢查，有問題就回 `Error::Corrupted`，幾何、標記與答案都不變。不能擴張後的刪除讀到解不開的 run 時也回 `Corrupted`；原本會照錯的標記修改並回 `Ok`，但沒有觀察到因此漏報。所有刪除都先確認整個 run 能解碼。插入不需要改，理由見 D15。合法歷史的行為與公開介面不變。取捨見 `docs/decisions.md` D15。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。定理與向量未變，模型不含損壞的資料 | `./scripts/check.sh candidate` |
+| 新測試 | `growth_refuses_a_damaged_run`、`growth_refuses_a_run_at_a_gap`、`removes_at_once_ignore_no_damage`、`removes_refuse_a_damaged_run`。四項在修正前的引擎上都失敗 | `cargo test --lib` |
+| 突變 | 新增 5 個，26 個全部被抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 60 × 10,000 次操作，種子 8880001，通過 | `ZENO_SOAK_CASES=60 ZENO_SOAK_SEED=8880001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 35 秒，`legal` 75,176 次、`hostile` 172,299 次（同時在跑突變測試），無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| 速度 | 插入看不出差別，刪除慢 2%～3%，一般擴張約慢 1%。四分之三的 void 待清理時，那一次倍增慢 8%（w=4）與 15%（w=9） | 一次性腳本交錯執行修改前後的 `growth` 基準，未收進專案 |
+
+- `docs/benchmarks.md` 的數字沒有重跑。新的 5 個突變還沒在 Linux 上跑過。
+
 ## 尚未驗證
 
 - **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。長歷史與 fuzz 也還沒在 Linux 上跑過。

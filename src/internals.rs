@@ -10,8 +10,12 @@ use crate::{Error, ZenoFilter};
 /// What an insert does when the filter is full and cannot grow: settles all
 /// deferred removes, and lets later ones do all their work at once until the
 /// next growth step.
-pub fn stop_deferring(filter: &mut ZenoFilter) {
-    filter.stop_deferring();
+///
+/// # Errors
+///
+/// [`Error::Corrupted`] if the stored data does not decode.
+pub fn stop_deferring(filter: &mut ZenoFilter) -> Result<(), Error> {
+    filter.stop_deferring()
 }
 
 /// [`ZenoFilter::remove_known_hash`] without deferring any work.
@@ -20,7 +24,7 @@ pub fn stop_deferring(filter: &mut ZenoFilter) {
 ///
 /// As [`ZenoFilter::remove_known_hash`].
 pub fn remove_eagerly(filter: &mut ZenoFilter, h: u64) -> Result<(), Error> {
-    filter.stop_deferring();
+    filter.stop_deferring()?;
     filter.remove_known_hash(h)
 }
 

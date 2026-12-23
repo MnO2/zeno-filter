@@ -141,6 +141,8 @@ impl ZenoFilter {
             self.len += 1;
             return Ok(());
         };
+        // Damage behind the insertion point can go unnoticed here: neighbours keep
+        // different codes, so what did not decode before still does not.
         let mut it = Entries::new(&self.table, start, end);
         let mut at = start;
         for e in it.by_ref() {
@@ -175,7 +177,7 @@ impl ZenoFilter {
             };
             if let Err(e) = grown {
                 // Voids that no doubling is going to settle may hold the room.
-                self.stop_deferring();
+                self.stop_deferring()?;
                 if self.is_loaded() {
                     return Err(e);
                 }
@@ -185,10 +187,11 @@ impl ZenoFilter {
     }
 
     /// Settles all deletes so far, and later ones at once until the next growth
-    /// step.
-    pub(crate) fn stop_deferring(&mut self) {
-        self.settle();
+    /// step. Changes nothing if the stored data does not decode.
+    pub(crate) fn stop_deferring(&mut self) -> Result<(), Error> {
+        self.settle()?;
         self.settle_at_once = true;
+        Ok(())
     }
 
     /// Whether `h` may be present.
@@ -243,8 +246,8 @@ impl ZenoFilter {
             // Singles cover one run only and are never deferred.
             Hit::Marks(_, marks) if self.settle_at_once && marks.singles == 0 => {
                 debug_assert!(self.deferred == 0);
-                let change = void::remove_shortest(&mut self.table, &self.geo, quotient);
-                self.add_marker_slots(change.ok_or(Error::NoMatch)?);
+                let change = void::remove_shortest(&mut self.table, &self.geo, quotient)?;
+                self.add_marker_slots(change);
             }
             Hit::Marks(at, marks) => self.remove_void(Run { slot, start, end }, at, marks)?,
         }
@@ -286,7 +289,8 @@ impl ZenoFilter {
     /// The geometry and all answers for live digests are unchanged. The limits
     /// are checked in the order [`Error::CapacityLimit`], [`Error::WidthLimit`],
     /// [`Error::HashBitsExhausted`], [`Error::LayoutOverflow`], before
-    /// [`Error::Allocation`].
+    /// [`Error::Allocation`]. [`Error::Corrupted`] if stored data that the step has
+    /// to rewrite does not decode.
     pub fn grow_one(&mut self) -> Result<(), Error> {
         let (new, plan) = self.plan_growth()?;
         let directory = self.table.dir.directory_bytes();
@@ -307,9 +311,9 @@ impl ZenoFilter {
         let new = self.geo.next()?;
         growth::layout_slots(&new, 0)?;
         if new.q != self.geo.q {
-            self.settle();
+            self.settle()?;
         }
-        let plan = growth::plan(&self.table, &self.geo, &new, self.marker_slots as usize);
+        let plan = growth::plan(&self.table, &self.geo, &new, self.marker_slots as usize)?;
         Ok((new, plan))
     }
 
@@ -321,13 +325,14 @@ impl ZenoFilter {
         self.moved = self.moved.saturating_add(plan.used as u64);
     }
 
-    fn settle(&mut self) {
+    fn settle(&mut self) -> Result<(), Error> {
         if self.deferred > 0 {
-            let done = void::clean_up(&mut self.table, &self.geo);
+            let done = void::clean_up(&mut self.table, &self.geo)?;
             self.add_marker_slots(done.marker_slots);
             self.surplus = self.surplus.saturating_add(done.unmatched);
             self.deferred = 0;
         }
+        Ok(())
     }
 
     /// Logical copies stored: successful inserts minus successful removes.

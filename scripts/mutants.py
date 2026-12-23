@@ -78,7 +78,7 @@ MUTANTS = {
     "inside-before-end": ("codec.rs", "        if self.ends > self.drops {\n            self.drops += 1;\n        } else if self.inside > 0 {\n            self.inside -= 1;\n",
                           "        if self.inside > 0 {\n            self.inside -= 1;\n        } else if self.ends > self.drops {\n            self.drops += 1;\n"),
     "no-clean-up": ("filter.rs", "        if self.deferred > 0 {\n", "        if self.deferred > u64::MAX - 1 {\n"),
-    "refuse-unsettled": ("filter.rs", "                self.stop_deferring();\n", ""),
+    "refuse-unsettled": ("filter.rs", "                self.stop_deferring()?;\n", ""),
     "defer-when-full": ("filter.rs", "        self.settle_at_once = true;\n", ""),
     "wrong-void-end": ("void.rs", "if block & 1 == 0 { mask(d) } else { 0 };", "if block & 1 == 1 { mask(d) } else { 0 };"),
     "plan-without-lead": ("growth.rs", "    p.top = next.max(p.used + lead);\n    p.clear_top = p.top.max(p.used + clear);",
@@ -87,6 +87,15 @@ MUTANTS = {
                           "let reach = usize::saturating_sub(next, u * UNIT + 1);"),
     "stale-offset": ("table.rs", "known = Some((next, ends));", "known = Some((next + 1, ends));"),
     "keep-partial-blocks": ("growth.rs", "                    table.dir.truncate(before);\n", ""),
+    # Damaged data must stop a step before anything moves.
+    "double-over-damage": ("growth.rs", "    if it.broken {\n        return None;\n    }\n", ""),
+    "skip-run-at-gap": ("growth.rs", "let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;",
+                        "let Some(i) = old.quotient_at(run.slot as u64) else { continue };"),
+    "clean-over-damage": ("void.rs", "if !table.runs().all(sound) {", "if false && !table.runs().all(sound) {"),
+    "guess-damaged-marks": ("void.rs", "            .map(|(_, marks)| marks)\n            .ok_or(Error::Corrupted)",
+                            "            .map(|(_, marks)| marks)\n            .or(Some(Marks::default()))\n"
+                            "            .ok_or(Error::Corrupted)"),
+    "remove-from-damage": ("runs.rs", "_ if it.broken => Hit::Broken,", "None if it.broken => Hit::Broken,"),
     "miscount-digits": ("codec.rs", "(64 - v.leading_zeros()).div_ceil(w)", "(64 - v.leading_zeros()) / w + 1"),
 }
 

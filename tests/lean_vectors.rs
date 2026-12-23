@@ -37,7 +37,7 @@ fn replay(name: &str) {
             }
             "Q" => writeln!(out, "Q {}", u8::from(f.may_contain_hash(digest()))).unwrap(),
             "G" => f.grow_one().unwrap(),
-            "S" => internals::stop_deferring(&mut f),
+            "S" => internals::stop_deferring(&mut f).unwrap(),
             "P" => {
                 f.validate().unwrap();
                 let s = f.stats();

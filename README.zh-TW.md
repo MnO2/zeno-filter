@@ -98,9 +98,9 @@ filter 只是一般的記憶體內物件，要共用就包進 `RwLock`。它不�
 | 不漏報 | 以 Lean 4 證明演算法模型，涵蓋槽碼、void 標記、延遲刪除和原地擴張 |
 | 程式符合模型 | 靠測試，不是證明：兩邊執行相同操作並逐槽比對；另有兩個獨立模型同步執行；小範圍窮舉；fuzz |
 | 出錯時不損壞 | 讓每一次記憶體配置輪流失敗 |
-| 測試抓得到錯 | 21 種刻意植入的錯誤全部被抓到 |
+| 測試抓得到錯 | 26 種刻意植入的錯誤全部被抓到 |
 
-已在 Apple Silicon、macOS、Rust 1.97 驗證，宣告的最低版本 1.85 也通過全部測試。完整檢查、Miri 與 21 種刻意植入的錯誤，也在 CI 的 x86-64 Linux（Ubuntu 24.04）上通過。**尚未量測：** Linux 上的速度與記憶體，上面的數字都來自 Apple Silicon。定理與程式的對應，以及兩者之間的落差，見 [lean/REFINEMENT.md](lean/REFINEMENT.md)。
+已在 Apple Silicon、macOS、Rust 1.97 驗證，宣告的最低版本 1.85 也通過全部測試。完整檢查、Miri 與 26 種刻意植入的錯誤中的 21 種，也在 CI 的 x86-64 Linux（Ubuntu 24.04）上通過。**尚未量測：** Linux 上的速度與記憶體，上面的數字都來自 Apple Silicon。定理與程式的對應，以及兩者之間的落差，見 [lean/REFINEMENT.md](lean/REFINEMENT.md)。
 
 ## 開發
 

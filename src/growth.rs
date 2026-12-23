@@ -3,7 +3,8 @@
 //! A step is split so that everything that can fail happens before anything is
 //! overwritten:
 //!
-//! 1. [`plan`] reads the table once and computes the exact slots needed.
+//! 1. [`plan`] reads the table once and computes the exact slots needed. A run that
+//!    cannot be rewritten without losing digests ends the step here.
 //! 2. [`prepare`] appends data blocks and, when slots get wider, re-lays out
 //!    existing blocks one at a time. The table stays readable throughout; if an
 //!    allocation fails the old geometry simply remains in force.
@@ -97,8 +98,9 @@ impl Children {
     }
 }
 
-/// What doubling does to a run, without writing anything.
-fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Children {
+/// What doubling does to a run, without writing anything. `None` if the run does
+/// not decode.
+fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Option<Children> {
     let w = table.w();
     let mut out = Children::default();
     let mut voids = [0u64; 2];
@@ -110,17 +112,29 @@ fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Children {
         }
     }
     let marks = it.marks();
-    debug_assert!(!it.broken);
+    if it.broken {
+        return None;
+    }
     if voids != [0; 2] || !marks.is_empty() {
         out.marks = marks.split(odd, voids);
         out.marker_len = out.marks.map(|m| m.encode(to).as_slice().len());
     }
-    out
+    Some(out)
 }
 
 /// Computes the slots a step to `new` needs. `marker_slots` are the marker slots
 /// now, which only a doubling changes. Marks must be exact if the step is one.
-pub(crate) fn plan(table: &Table, old: &Geometry, new: &Geometry, marker_slots: usize) -> Plan {
+///
+/// # Errors
+///
+/// [`Error::Corrupted`] if a run belongs to no quotient, or if the step is a
+/// doubling and a run does not decode. Other steps move runs as they are.
+pub(crate) fn plan(
+    table: &Table,
+    old: &Geometry,
+    new: &Geometry,
+    marker_slots: usize,
+) -> Result<Plan, Error> {
     let doubling = new.q != old.q;
     let to = u32::from(new.w);
     let mut p = Plan {
@@ -140,12 +154,9 @@ pub(crate) fn plan(table: &Table, old: &Geometry, new: &Geometry, marker_slots: 
     for run in table.runs() {
         lead = lead.max(run.start.saturating_sub(p.used));
         clear = clear.max((run.end + 1).saturating_sub(p.used));
-        let Some(i) = old.quotient_at(run.slot as u64) else {
-            debug_assert!(false, "run at a gap");
-            continue;
-        };
+        let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;
         if doubling {
-            let kids = survey(table, run, i & 1 == 1, to);
+            let kids = survey(table, run, i & 1 == 1, to).ok_or(Error::Corrupted)?;
             for d in 0..2 {
                 place(new.slot_of(2 * i + d as u64) as usize, kids.len(d));
                 p.used += kids.len(d);
@@ -159,7 +170,7 @@ pub(crate) fn plan(table: &Table, old: &Geometry, new: &Geometry, marker_slots: 
     }
     p.top = next.max(p.used + lead);
     p.clear_top = p.top.max(p.used + clear);
-    p
+    Ok(p)
 }
 
 /// Acquires everything `commit` needs. Returns the largest number of bytes that
@@ -418,6 +429,8 @@ fn double_long_run(
 ) -> [usize; 2] {
     let to = u32::from(new.w);
     let kids = survey(table, run, odd, to);
+    debug_assert!(kids.is_some(), "malformed run");
+    let kids = kids.unwrap_or_default();
     let second = write - kids.len(1);
     let first = second - kids.len(0);
     if first > run.end {
