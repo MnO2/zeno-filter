@@ -12,6 +12,9 @@ use crate::table::{Run, Table};
 use crate::void;
 use core::fmt;
 
+#[cfg(any(test, feature = "internals"))]
+pub(crate) mod baseline;
+
 /// An expandable approximate-membership multiset over 64-bit digests.
 ///
 /// See the [crate documentation](crate) for the contract. All operations are
@@ -31,8 +34,6 @@ pub struct ZenoFilter {
     growths: u64,
     moved: u64,
     peak_scratch: u64,
-    #[cfg(any(test, feature = "internals"))]
-    pub(crate) eager_deletes: bool,
 }
 
 /// Point-in-time measurements of a filter.
@@ -99,8 +100,6 @@ impl ZenoFilter {
             growths: 0,
             moved: 0,
             peak_scratch: 0,
-            #[cfg(any(test, feature = "internals"))]
-            eager_deletes: false,
         })
     }
 
@@ -185,8 +184,18 @@ impl ZenoFilter {
     /// The filter is unchanged. [`Error::NoMatch`] if nothing stored covers
     /// `h`, [`Error::Allocation`] if recording the removal needed more slots.
     pub fn remove_known_hash(&mut self, h: u64) -> Result<(), Error> {
-        let i = self.geo.quotient(h);
-        let slot = self.geo.slot_of(i) as usize;
+        self.remove_with(h, Self::remove_void)
+    }
+
+    /// Removes one occurrence of `h`, leaving it to `remove_void` if only a void
+    /// can cover it. That gets the run and its marker section.
+    #[inline]
+    fn remove_with(
+        &mut self,
+        h: u64,
+        remove_void: impl FnOnce(&mut Self, Run, usize, Marks) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
         let place = self.table.find(slot);
         let Some(end) = place.end.filter(|_| self.len > 0) else {
             return Err(Error::NoMatch);
@@ -199,7 +208,7 @@ impl ZenoFilter {
                 self.table
                     .splice(slot, place, e.at, e.len, buf.as_slice())?;
             }
-            Hit::Marks(at, marks) => self.remove_void(i, Run { slot, start, end }, at, marks)?,
+            Hit::Marks(at, marks) => remove_void(self, Run { slot, start, end }, at, marks)?,
         }
         self.len -= 1;
         if self.len == 0 && self.table.used > 0 {
@@ -209,15 +218,9 @@ impl ZenoFilter {
         Ok(())
     }
 
-    fn remove_void(&mut self, i: u64, run: Run, at: usize, mut marks: Marks) -> Result<(), Error> {
-        #[cfg(any(test, feature = "internals"))]
-        if self.eager_deletes && marks.singles == 0 {
-            debug_assert!(self.deferred == 0);
-            let change = void::remove_eagerly(&mut self.table, &self.geo, i);
-            self.add_marker_slots(change.ok_or(Error::NoMatch)?);
-            return Ok(());
-        }
-        let _ = i;
+    /// Takes one void off the marks of `run`, which start at `at`. If it covers
+    /// other runs as well, they follow at the next doubling.
+    fn remove_void(&mut self, run: Run, at: usize, mut marks: Marks) -> Result<(), Error> {
         let deferred = marks.consume().ok_or(Error::NoMatch)?;
         let change = void::write_marks(&mut self.table, run, at, marks)?;
         self.add_marker_slots(change);
@@ -386,29 +389,11 @@ impl ZenoFilter {
         // used < 2^42 and n < 2^41, so neither product overflows.
         self.table.used * 1000 >= self.geo.n * u64::from(self.cfg.load_permille)
     }
-}
 
-/// Comparison baselines and hooks for benchmarks. Not part of the public API.
-#[cfg(any(test, feature = "internals"))]
-impl ZenoFilter {
-    pub(crate) fn grow_out_of_place(&mut self) -> Result<(), Error> {
-        let (new, plan) = self.plan_growth()?;
-        let table = growth::copy_out_of_place(&self.table, &self.geo, &new, &plan)?;
-        self.peak_scratch = self
-            .peak_scratch
-            .max(self.table.dir.capacity_bytes() as u64);
-        self.table = table;
-        self.finish_growth(new, &plan);
-        Ok(())
-    }
-
+    /// The stored runs, for [`internals`](crate::internals).
+    #[cfg(any(test, feature = "internals"))]
     pub(crate) fn table(&self) -> &Table {
         &self.table
-    }
-
-    #[cfg(test)]
-    pub(crate) fn deferred(&self) -> u64 {
-        self.deferred
     }
 }
 

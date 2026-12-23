@@ -44,12 +44,6 @@ impl PrefixModel {
         self.len
     }
 
-    /// Forgets everything.
-    pub fn clear(&mut self) {
-        self.tokens.clear();
-        self.len = 0;
-    }
-
     fn longest(&self, h: u64) -> Option<(u8, u64)> {
         (1..=64)
             .rev()

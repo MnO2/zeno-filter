@@ -47,6 +47,8 @@ pub enum Baseline {
     InPlace,
     /// Every growth step builds a second table.
     Copy,
+    /// Removing a void settles it at once.
+    Eager,
 }
 
 pub struct Zeno(pub ZenoFilter, pub Baseline);
@@ -58,8 +60,8 @@ impl Filter for Zeno {
     }
     fn grow(&mut self) {
         match self.1 {
-            Baseline::InPlace => self.0.grow_one(),
             Baseline::Copy => internals::grow_out_of_place(&mut self.0),
+            Baseline::InPlace | Baseline::Eager => self.0.grow_one(),
         }
         .expect("growth within the limits");
     }
@@ -73,7 +75,11 @@ impl Filter for Zeno {
     }
     #[inline]
     fn remove(&mut self, h: u64) {
-        self.0.remove_known_hash(h).expect("a live digest");
+        match self.1 {
+            Baseline::Eager => internals::remove_eagerly(&mut self.0, h),
+            Baseline::InPlace | Baseline::Copy => self.0.remove_known_hash(h),
+        }
+        .expect("a live digest");
     }
     fn info(&self) -> Info {
         let s = self.0.stats();

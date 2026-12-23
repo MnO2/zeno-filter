@@ -64,8 +64,6 @@ pub(crate) struct Settled {
     pub marker_slots: i64,
     /// Deletes that found no void to consume. Zero for legal histories.
     pub unmatched: u64,
-    /// Voids removed.
-    pub consumed: u64,
 }
 
 /// Open intervals sharing the right end `right`.
@@ -199,7 +197,6 @@ fn match_deletes(ed: &mut Editor<'_>) {
             }
         }
         if consumed > 0 {
-            ed.settled.consumed += consumed;
             ed.lower_ends(i, consumed);
         }
     }
@@ -231,52 +228,4 @@ fn recount_inside(ed: &mut Editor<'_>) {
             }
         }
     }
-}
-
-/// Eager alternative to a deferred delete, for comparison only: finds the
-/// shortest void covering quotient `i` and removes it from all its quotients.
-/// Requires exact marks. Returns the change in marker slots.
-#[cfg(any(test, feature = "internals"))]
-pub(crate) fn remove_eagerly(table: &mut Table, geo: &Geometry, i: u64) -> Option<i64> {
-    use crate::codec::mask;
-    let marks_at = |table: &Table, j: u64| {
-        let slot = geo.slot_of(j) as usize;
-        match table.find(slot) {
-            Place {
-                start,
-                end: Some(end),
-            } => read_marks(table, Run { slot, start, end }).1,
-            _ => Marks::default(),
-        }
-    };
-    let here = marks_at(table, i);
-    let mut longer = here.ends + here.inside;
-    for d in 1..=u32::from(geo.q) {
-        // The end of the 2^d block that no longer aligned interval shares:
-        // everything longer passes through it.
-        let block = i >> d;
-        let probe = block << d | if block & 1 == 0 { mask(d) } else { 0 };
-        let through = marks_at(table, probe).inside;
-        if through < longer {
-            let mut ed = Editor {
-                table,
-                geo,
-                settled: Settled::default(),
-            };
-            let (first, last) = (block << d, block << d | mask(d));
-            for j in first..=last {
-                let slot = geo.slot_of(j) as usize;
-                ed.lower(slot, |m| {
-                    if j == first || j == last {
-                        m.ends -= 1;
-                    } else {
-                        m.inside -= 1;
-                    }
-                });
-            }
-            return Some(ed.settled.marker_slots);
-        }
-        longer = through;
-    }
-    None
 }

@@ -55,10 +55,10 @@ pub fn replay(case: &Case) {
 pub fn random_case(seed: u64, edits: usize) -> Case {
     let mut rng = Rng(seed);
     let q = 6 + rng.below(3) as u8;
-    let r = [1, 2, 3, 4, 8][rng.below(5) as usize];
-    let w = [4, 4, 5, 6, 8, 12][rng.below(6) as usize];
-    let regime = [Regime::Fixed, Regime::Widening][rng.below(2) as usize];
-    let permille = [600, 750, 900, 950][rng.below(4) as usize];
+    let r = [1, 2, 3, 4, 8][rng.index(5)];
+    let w = [4, 4, 5, 6, 8, 12][rng.index(6)];
+    let regime = [Regime::Fixed, Regime::Widening][rng.index(2)];
+    let permille = [600, 750, 900, 950][rng.index(4)];
     let (shape, order) = (rng.below(4), rng.below(3));
     let hot: Vec<u64> = (0..12).map(|_| rng.next()).collect();
     let mut live: Vec<u64> = Vec::new();
@@ -74,7 +74,7 @@ pub fn random_case(seed: u64, edits: usize) -> Case {
             let at = match order {
                 0 => live.len() - 1,
                 1 => 0,
-                _ => rng.below(live.len() as u64) as usize,
+                _ => rng.index(live.len()),
             };
             ops.push(Op::Delete(live.remove(at)));
         } else {

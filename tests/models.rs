@@ -48,7 +48,7 @@ fn random_edits() {
                 for step in 0..1500 {
                     let roll = rng.below(100);
                     let op = if roll < 38 && !live.is_empty() {
-                        Op::Delete(live.swap_remove(rng.below(live.len() as u64) as usize))
+                        Op::Delete(live.swap_remove(rng.index(live.len())))
                     } else if roll < 40 {
                         Op::Grow
                     } else {

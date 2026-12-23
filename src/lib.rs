@@ -79,10 +79,13 @@ mod error;
 mod filter;
 mod geometry;
 mod growth;
-#[cfg(feature = "internals")]
+#[cfg(any(test, feature = "internals"))]
 #[doc(hidden)]
 pub mod internals;
 mod rank_select;
+#[cfg(test)]
+#[path = "../tests/support/rng.rs"]
+mod rng;
 mod runs;
 mod schedule;
 mod storage;

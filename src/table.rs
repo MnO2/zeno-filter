@@ -256,11 +256,16 @@ impl Table {
             if runs > 0 {
                 next = ends.nth(self, runs) + 1;
             }
-            let exact = next.saturating_sub(u * UNIT);
-            self.dir
-                .set_offset(u, exact.min(usize::from(SATURATED)) as u8);
+            self.put_offset(u, next.saturating_sub(u * UNIT));
             known = Some((next, ends));
         }
+    }
+
+    /// Stores how far earlier runs reach into unit `u`.
+    #[inline]
+    pub fn put_offset(&mut self, u: usize, reach: usize) {
+        self.dir
+            .set_offset(u, reach.min(usize::from(SATURATED)) as u8);
     }
 
     #[inline]

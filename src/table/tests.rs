@@ -1,4 +1,5 @@
 use super::*;
+use crate::rng::Rng;
 use std::collections::BTreeMap;
 
 /// Reference layout: runs as vectors, positions recomputed from scratch.
@@ -83,16 +84,6 @@ impl Naive {
     }
 }
 
-struct Rng(u64);
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 20) as usize % n
-    }
-}
-
 fn random_run(
     rng: &mut Rng,
     n: &Naive,
@@ -100,11 +91,11 @@ fn random_run(
     spread: usize,
     max: usize,
 ) -> (usize, usize, usize, Vec<u32>) {
-    let s = rng.below(spread);
+    let s = rng.index(spread);
     let len = n.0.get(&s).map_or(0, Vec::len);
-    let at = rng.below(len + 1);
-    let old = rng.below(len - at + 1).min(max);
-    let new = (0..rng.below(max + 1))
+    let at = rng.index(len + 1);
+    let old = rng.index(len - at + 1).min(max);
+    let new = (0..rng.index(max + 1))
         .map(|_| rng.below(1 << w.min(30)) as u32)
         .collect();
     (s, at, old, new)

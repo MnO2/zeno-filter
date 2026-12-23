@@ -27,7 +27,7 @@ fn every_path_once() {
         for step in 0..5 * u64::from(r) {
             s.step(Op::Grow);
             for _ in 0..6 {
-                let h = live.swap_remove(rng.below(live.len() as u64) as usize);
+                let h = live.swap_remove(rng.index(live.len()));
                 s.step(Op::Delete(h));
             }
             if step % 2 == 0 {

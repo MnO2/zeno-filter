@@ -1,41 +1,15 @@
+use super::baseline::{grow_out_of_place, remove_eagerly};
 use super::*;
 use crate::config::Regime;
 use crate::growth::PARTITIONS;
+use crate::internals::runs as image;
+use crate::rng::Rng;
 use crate::storage::FAIL_AFTER;
 use std::collections::BTreeMap;
 
 #[path = "../../tests/support/prefix_model.rs"]
-#[allow(dead_code)]
 mod prefix_model;
 use prefix_model::PrefixModel;
-
-struct Rng(u64);
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() >> 8) as usize % n
-    }
-}
-
-/// The complete logical and physical state: every run with its position.
-fn image(f: &ZenoFilter) -> Vec<(usize, usize, Vec<u64>)> {
-    let t = f.table();
-    t.runs()
-        .map(|r| {
-            (
-                r.slot,
-                r.start,
-                (r.start..=r.end).map(|p| t.get(p)).collect(),
-            )
-        })
-        .collect()
-}
 
 fn new(cfg: Config) -> ZenoFilter {
     ZenoFilter::new(cfg).unwrap()
@@ -70,12 +44,12 @@ fn in_place_equals_out_of_place() {
                 live.push(h);
             }
             for _ in 0..live.len() / 3 {
-                let h = live.swap_remove(rng.below(live.len()));
+                let h = live.swap_remove(rng.index(live.len()));
                 a.remove_known_hash(h).unwrap();
                 b.remove_known_hash(h).unwrap();
             }
             a.grow_one().unwrap();
-            b.grow_out_of_place().unwrap();
+            grow_out_of_place(&mut b).unwrap();
             assert_eq!(image(&a), image(&b), "step {step}");
             a.validate().unwrap();
             b.validate().unwrap();
@@ -97,7 +71,6 @@ fn lazy_equals_eager() {
             .with_regime(regime)
             .with_auto_grow(false);
         let (mut lazy, mut eager) = (new(cfg), new(cfg));
-        eager.eager_deletes = true;
         let mut model = PrefixModel::default();
         let mut rng = Rng(seed);
         let mut live = Vec::new();
@@ -120,10 +93,10 @@ fn lazy_equals_eager() {
             // Old digests have become voids by the third doubling.
             let deletes = if doublings < 3 { 2 } else { live.len() / 3 };
             for k in 0..deletes {
-                let h = live.swap_remove(rng.below(live.len()));
+                let h = live.swap_remove(rng.index(live.len()));
                 assert!(model.remove(h));
                 lazy.remove_known_hash(h).unwrap();
-                eager.remove_known_hash(h).unwrap();
+                remove_eagerly(&mut eager, h).unwrap();
                 if k % 8 == 0 {
                     lazy.validate().unwrap();
                     eager.validate().unwrap();
@@ -134,7 +107,7 @@ fn lazy_equals_eager() {
                     assert!(lazy.may_contain_hash(h) || !want);
                 }
             }
-            settled += lazy.deferred();
+            settled += lazy.deferred;
             lazy.grow_one().unwrap();
             eager.grow_one().unwrap();
             if lazy.geo.e == 0 {
@@ -335,7 +308,7 @@ fn overlapping_run_is_reordered_in_place() {
             }
             let before = PARTITIONS.get();
             a.grow_one().unwrap();
-            b.grow_out_of_place().unwrap();
+            grow_out_of_place(&mut b).unwrap();
             assert_eq!(PARTITIONS.get(), before + 1, "r={r} prefix={prefix:x}");
             assert_eq!(image(&a), image(&b));
             a.validate().unwrap();
@@ -378,7 +351,7 @@ fn shrinking_runs_leave_room() {
                         }
                         let used = a.table.used;
                         a.grow_one().unwrap();
-                        b.grow_out_of_place().unwrap();
+                        grow_out_of_place(&mut b).unwrap();
                         shrunk += u32::from(a.table.used < used);
                         assert_eq!(image(&a), image(&b), "copies={copies} behind={behind}");
                         a.validate().unwrap();
@@ -418,7 +391,7 @@ fn every_allocation_can_fail() {
                 let h = match op {
                     0 if step % 5 == 0 => rng.next(),
                     0 => 0x3f << 58 | rng.next() >> 6,
-                    1 => live[rng.below(live.len())],
+                    1 => live[rng.index(live.len())],
                     _ => 0,
                 };
                 let run = |f: &mut ZenoFilter| match op {
@@ -501,7 +474,7 @@ fn deferred_delete_can_fail_to_allocate() {
     f.remove_known_hash(victim).unwrap();
     f.validate().unwrap();
     assert!(f.table.dir.blocks() > blocks && f.may_contain_hash(victim));
-    assert_eq!(f.deferred(), 1);
+    assert_eq!(f.deferred, 1);
 }
 
 /// Contract violations must not corrupt the structure, whatever they do to the

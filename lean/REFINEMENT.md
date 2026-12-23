@@ -40,7 +40,7 @@ cargo test --features internals --test lean_vectors
 | P5 | `dyadic_laminar` `singleton_escape` `innermost_is_longest` `void_double_cover` | 標記計數即 void 區間；端點比穿過者短；倍增可就地完成 | `Marks::split` | `split_matches_the_interval_definition` |
 | P5 | `defer_live` `defer_consume` `singles_consume` | 延遲刪除的狀態轉換 | `Marks::{is_live,consume}` | `short_operation_strings_exhaustively` |
 | P5 | `scan_refines` `ends_after` `recount_refines` `cleanup_exact` | 兩趟清理恰好得到存活 void 的精確標記，合法歷史無未配對刪除 | `void::clean_up` | `lazy_equals_eager`、`small_void_forests_exhaustively` |
-| P5 | `eager_delete_refines` `settled_need` | 立即刪除與批次清理都不讓其他 digest 失去覆蓋 | `remove_eagerly`（僅對照） | 同上 |
+| P5 | `eager_delete_refines` `settled_need` | 立即刪除與批次清理都不讓其他 digest 失去覆蓋 | `filter::baseline::remove_eagerly`（僅對照） | 同上 |
 | P6 | `plan_fits` `gather_refines` `unread_prefix_protected` `backward_cursor_decreases` `spread_refines` `migrate_once` | 在規劃的頂端之內，原地搬移不覆寫未讀資料，每個 run 恰好到位一次 | `growth::{plan,gather,spread}` | `in_place_equals_out_of_place` |
 | P6 | `stretch_preserves` `sacrifice_refines` | 改寫後的 run 列表就是新狀態的實體映像 | `commit` | 同上與共同向量 |
 | P6 | `error_preserves_live` | 變寬中途停在任何一塊，所有槽的內容不變 | `growth::prepare` | `every_allocation_can_fail` |

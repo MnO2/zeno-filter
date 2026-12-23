@@ -37,7 +37,7 @@
 | P7 端到端證明 | `query_no_false_negatives` 等，公理僅 propext、Classical.choice、Quot.sound | `python3 scripts/audit.py` |
 | Lean 與 Rust 共同向量 | 6 組、4742 個操作，答案與每個佔用槽的位置、內容全部一致 | `python3 scripts/lean_vectors.py`，再跑 `cargo test --features internals --test lean_vectors` |
 | T11 屬性測試 | clear、拒絕後重試、max_q、槽數表、誤報率落在理論值 5σ 內 | `cargo test --test properties` |
-| 長歷史 | 1,000 × 10,000 次合法操作，與兩個模型同步，通過 | `cargo test --release --test soak -- --ignored` |
+| 長歷史 | 1,000 × 10,000 次合法操作，與兩個模型同步，通過 | `ZENO_SOAK_CASES=1000 cargo test --release --test soak -- --ignored`（未設時跑 100 組） |
 | Fuzz | 兩個目標各 30 分鐘，`legal` 569,271 次、`hostile` 3,333,398 次，無失敗 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
 | Miri | `tests/small.rs` 通過 | `cargo +nightly miri test --test small` |
 | 突變 | 17 個全部被抓到，含規格要求的六個與 `forward-move`。以指名的失敗測試、當掉或用滿 120 秒 CPU 為準，逾時不算抓到 | `python3 scripts/mutants.py` |
@@ -76,6 +76,14 @@
 | 變寬上限 | 起始槽寬 31–32、29–30、27–28 位元分別只能倍增 0、2、6 次，寫入文件並由 `widening_from_wide_slots_ends_growth_early` 釘住 | `cargo test --lib geometry` |
 | D3 的窮舉測試 | 文件稱有窮舉，實際只有抽樣。補上 `every_smaller_mark_fits` | `cargo test --lib codec` |
 | MSRV 1.85 | 全部測試、doctest 通過，基準與範例可建置。未在此版本跑 clippy | `cargo +1.85 test --all-features` |
+
+同日整理程式，行為不變：
+
+- 整份複製的擴張與立即刪除移到 `src/filter/baseline.rs`，只在測試與 `internals` 下編譯。正式的刪除路徑不再有條件編譯分支，filter 也少一個欄位。`internals::set_eager_deletes` 改為 `internals::remove_eagerly`。
+- offset 的飽和只在 `Table::put_offset` 一處處理。`check.rs` 刻意獨立，仍自行計算。
+- 單元測試與整合測試共用 `tests/support/rng.rs`；`gen_schedule_rs.py` 沿用 `schedule.py` 的整數根，兩份輸出與原本逐位元相同。
+- 刪除沒人用的 `Settled::consumed`、`RunsModel::{uncompressed_slots, heap_bytes}`、`PrefixModel::clear`。
+- 核對：11 組設定在整理前後的槽位、標記與搬移量相同，插入、查詢、刪除的 CPU 時間沒有可見差異。長歷史以新種子重跑 1,000 組，通過。
 
 ## 尚未驗證
 

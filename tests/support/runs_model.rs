@@ -180,24 +180,4 @@ impl RunsModel {
     pub fn len(&self) -> u64 {
         self.len
     }
-
-    /// Slots the published marker encoding would use, without counters.
-    pub fn uncompressed_slots(&self) -> u64 {
-        let voids: u64 = self
-            .voids
-            .iter()
-            .map(|(&(d, _), &c)| if d == 0 { 2 * c } else { c << d })
-            .sum();
-        self.runs.iter().map(|r| r.len() as u64).sum::<u64>() + voids
-    }
-
-    /// Bytes of the plain representation, for the out-of-place comparison.
-    pub fn heap_bytes(&self) -> usize {
-        self.runs.capacity() * size_of::<Vec<Entry>>()
-            + self
-                .runs
-                .iter()
-                .map(|r| r.capacity() * size_of::<Entry>())
-                .sum::<usize>()
-    }
 }

@@ -3,13 +3,19 @@
 //! Exempt from semantic versioning. Enabled by the `internals` feature.
 
 use crate::codec::payload_bits;
+use crate::filter::baseline;
 use crate::runs::Entries;
 use crate::{Error, ZenoFilter};
 
-/// Removes voids from every quotient they cover at once instead of deferring
-/// the work to the next doubling. Set before the first delete.
-pub fn set_eager_deletes(filter: &mut ZenoFilter, on: bool) {
-    filter.eager_deletes = on;
+/// Removes one occurrence of `h`; a void leaves every quotient it covers at once
+/// instead of deferring the work to the next doubling. A filter must use either
+/// this or [`ZenoFilter::remove_known_hash`] for all its removes.
+///
+/// # Errors
+///
+/// As [`ZenoFilter::remove_known_hash`].
+pub fn remove_eagerly(filter: &mut ZenoFilter, h: u64) -> Result<(), Error> {
+    baseline::remove_eagerly(filter, h)
 }
 
 /// One growth step that builds a complete second table.
@@ -18,7 +24,7 @@ pub fn set_eager_deletes(filter: &mut ZenoFilter, on: bool) {
 ///
 /// As [`ZenoFilter::grow_one`].
 pub fn grow_out_of_place(filter: &mut ZenoFilter) -> Result<(), Error> {
-    filter.grow_out_of_place()
+    baseline::grow_out_of_place(filter)
 }
 
 /// Whether the next insert would have to grow first.

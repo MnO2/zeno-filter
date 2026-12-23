@@ -556,9 +556,7 @@ fn spread(table: &mut Table, mut read: usize) -> usize {
     let mut next = 0;
     for u in 0..table.dir.units() {
         let reach = usize::saturating_sub(next, u * UNIT);
-        table
-            .dir
-            .set_offset(u, reach.min(usize::from(u8::MAX)) as u8);
+        table.put_offset(u, reach);
         let mut occupied = table.dir.occupied(u);
         while occupied != 0 {
             let slot = u * UNIT + occupied.trailing_zeros() as usize;
@@ -583,58 +581,4 @@ fn spread(table: &mut Table, mut read: usize) -> usize {
     }
     ends.flush(&mut table.dir);
     next
-}
-
-/// Comparison baseline: builds the grown table next to the old one.
-#[cfg(any(test, feature = "internals"))]
-pub(crate) fn copy_out_of_place(
-    table: &Table,
-    old: &Geometry,
-    new: &Geometry,
-    plan: &Plan,
-) -> Result<Table, Error> {
-    let mut out = Table::new(layout_slots(new, plan.top as u64)?, new.w)?;
-    let to = u32::from(new.w);
-    let mut next = 0;
-    let mut place = |out: &mut Table, slot: usize, slots: &[u64]| {
-        if slots.is_empty() {
-            return;
-        }
-        let start = slot.max(next);
-        for (k, &v) in slots.iter().enumerate() {
-            out.dir.set(start + k, v);
-        }
-        next = start + slots.len();
-        let bits = out.dir.occupied(slot / UNIT);
-        out.dir.set_occupied(slot / UNIT, bits | 1 << (slot % UNIT));
-        out.put_end(next - 1, true);
-        for u in slot / UNIT + 1..=(next - 1) / UNIT {
-            out.dir.set_offset(u, (next - u * UNIT).min(255) as u8);
-        }
-    };
-    for run in table.runs() {
-        let i = old
-            .quotient_at(run.slot as u64)
-            .ok_or(Error::LayoutOverflow)?;
-        if new.q == old.q {
-            let all: Vec<u64> = (run.start..=run.end).map(|p| table.get(p)).collect();
-            place(&mut out, new.slot_of(i) as usize, &all);
-            continue;
-        }
-        let kids = survey(table, run, i & 1 == 1, to);
-        let mut lists = [Vec::new(), Vec::new()];
-        for e in Entries::new(table, run.start, run.end) {
-            if let Split::Entry(d, code) = sacrifice(e.code, table.w(), to) {
-                let buf = encode_entry(code, e.count, to);
-                lists[d].extend(buf.as_slice().iter().map(|&v| u64::from(v)));
-            }
-        }
-        for (d, list) in lists.iter_mut().enumerate() {
-            let buf = kids.marks[d].encode(to);
-            list.extend(buf.as_slice().iter().map(|&v| u64::from(v)));
-            place(&mut out, new.slot_of(2 * i + d as u64) as usize, list);
-        }
-    }
-    out.used = plan.used as u64;
-    Ok(out)
 }

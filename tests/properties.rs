@@ -17,10 +17,10 @@ fn edit(f: &mut ZenoFilter, rng: &mut Rng, edits: usize) -> Vec<u64> {
     let mut live = Vec::new();
     for _ in 0..edits {
         if rng.below(3) == 0 && !live.is_empty() {
-            let h = live.swap_remove(rng.below(live.len() as u64) as usize);
+            let h = live.swap_remove(rng.index(live.len()));
             f.remove_known_hash(h).unwrap();
         } else {
-            let h = [rng.next(), rng.below(16) << 60][rng.below(2) as usize];
+            let h = [rng.next(), rng.below(16) << 60][rng.index(2)];
             f.insert_hash(h).unwrap();
             live.push(h);
         }

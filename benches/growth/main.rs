@@ -16,7 +16,7 @@ use baselines::{geometric_address, Baseline, Filter, Zeno};
 use clock::{cpu_ns, peak_rss, wall_ns};
 use std::collections::HashMap;
 use std::hint::black_box;
-use zeno_filter::{internals, Config, Regime, ZenoFilter};
+use zeno_filter::{Config, Regime, ZenoFilter};
 
 #[global_allocator]
 static HEAP: heap::Counting = heap::Counting;
@@ -574,11 +574,11 @@ fn make(a: &Args) -> Box<dyn Filter> {
             .with_load_permille(950)
             .with_auto_grow(false);
     }
-    let mut f = ZenoFilter::new(cfg).expect("supported configuration");
-    internals::set_eager_deletes(&mut f, kind == "eager");
+    let f = ZenoFilter::new(cfg).expect("supported configuration");
     let baseline = match kind.as_str() {
-        "zeno" | "eager" | "static" => Baseline::InPlace,
+        "zeno" | "static" => Baseline::InPlace,
         "copy" => Baseline::Copy,
+        "eager" => Baseline::Eager,
         _ => panic!("impl={kind}"),
     };
     Box::new(Zeno(f, baseline))
