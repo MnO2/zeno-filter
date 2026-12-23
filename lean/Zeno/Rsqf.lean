@@ -465,13 +465,14 @@ theorem recompute_refines {lo : Nat} {rs : List RunAt} (w : Wf lo rs) {n : Nat} 
       rw [show v + 1 + k = v + (k + 1) by omega] at this
       exact this
 
-/-- Whatever fits a byte is stored; 255 stands for "recompute" and leads to the
-exact offset again, starting from any earlier unit whose byte is exact. -/
-theorem offset_saturation_refines {lo : Nat} {rs : List RunAt} (w : Wf lo rs) {n v k : Nat}
-    (exact : offset rs v < 255) (hn : reach 0 rs (64 * (v + k)) ≤ n) :
-    ∃ e, recompute (occ rs) (fin 0 rs) n (64 * v + min (offset rs v) 255) v k = some e ∧
+/-- Offsets below a limit `cap` are stored as they are; `cap` itself stands for
+"recompute" and leads to the exact offset again, starting from any earlier unit
+whose offset is exact. Holds for every limit, whatever width stores it. -/
+theorem offset_saturation_refines {lo : Nat} {rs : List RunAt} (w : Wf lo rs) {n v k cap : Nat}
+    (exact : offset rs v < cap) (hn : reach 0 rs (64 * (v + k)) ≤ n) :
+    ∃ e, recompute (occ rs) (fin 0 rs) n (64 * v + min (offset rs v) cap) v k = some e ∧
       e - 64 * (v + k) = offset rs (v + k) := by
-  have b : 64 * v + min (offset rs v) 255 = max (64 * v) (reach 0 rs (64 * v)) := by
+  have b : 64 * v + min (offset rs v) cap = max (64 * v) (reach 0 rs (64 * v)) := by
     unfold offset at *; omega
   rw [b]
   exact recompute_refines w k v _ (rank_reach w _) (by omega) hn

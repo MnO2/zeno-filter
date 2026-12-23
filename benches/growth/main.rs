@@ -488,7 +488,7 @@ fn voids(a: &Args) -> u64 {
 /// keys, so none can be lost.
 fn directory(a: &Args) -> u64 {
     let slots = 1usize << a.number("log_slots", 20);
-    let unit_bytes = 17 + 8 * a.number("w", 16) as usize;
+    let unit_bytes = 18 + 8 * a.number("w", 16) as usize;
     let units = (slots + (100 * slots).isqrt()).div_ceil(64);
     let page_units = 4096 / unit_bytes;
     let design = a.text("design", "geometric");
@@ -559,7 +559,7 @@ fn config(a: &Args) -> Config {
 fn make(a: &Args) -> Box<dyn Filter> {
     let kind = a.text("impl", "zeno");
     if kind == "bloom" {
-        let target = a.text("fpr", "0.001").parse().expect("fpr");
+        let target = a.text("target", "0.001").parse().expect("target");
         return Box::new(baselines::ScalableBloom::new(
             1 << a.number("q0", 8),
             target,

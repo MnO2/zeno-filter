@@ -15,7 +15,7 @@ driver itself is documented in benches/growth/main.rs.
 Ends with an error if a run of this crate failed, lost a key or did not check.
 Failures of the published C++ filter are only listed.
 """
-import csv, hashlib, json, math, os, platform, random, shutil, statistics, subprocess, sys, tempfile, time
+import csv, hashlib, json, math, os, platform, random, re, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,22 +26,31 @@ CXXFLAGS = "-std=c++20 -O3 -mcpu=native -pthread".split()
 if platform.machine() not in ("arm64", "aarch64"):
     CXXFLAGS = "-std=c++20 -O3 -march=native -pthread".split()
 
-def source_id():
+def compiled_files(artifact):
+    """What rustc read to make a file, from the dependency list next to it."""
+    path = Path(artifact)
+    name = path.stem.removeprefix("lib") if path.suffix == ".rlib" else path.name
+    listed = re.findall(r"^([^#\s].*):$", path.with_name(name + ".d").read_text(), re.M)
+    return {(root / p.replace("\\ ", " ")).resolve() for p in listed}
+
+def source_id(files):
     h = hashlib.sha256()
-    for p in sorted([*root.glob("src/**/*.rs"), *root.glob("benches/**/*"), root / "Cargo.toml", root / "Cargo.lock"]):
-        if p.is_file():
-            h.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes())
+    for p in sorted(files):
+        h.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes())
     git = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, capture_output=True, text=True)
     prefix = git.stdout.strip() + "-" if git.returncode == 0 else ""
     return f"{prefix}src-{h.hexdigest()[:12]}"
 
 def build(tmp):
-    subprocess.run(["cargo", "build", "--offline", "--locked", "--release", "--features", "internals", "--bench", "growth"],
-                   cwd=root, check=True, stderr=subprocess.DEVNULL)
-    out = subprocess.run(["cargo", "build", "--offline", "--locked", "--release", "--features", "internals", "--bench", "growth",
-                          "--message-format=json"], cwd=root, check=True, capture_output=True, text=True).stdout
-    driver = next(m["executable"] for m in map(json.loads, out.splitlines())
-                  if m.get("reason") == "compiler-artifact" and m["target"]["name"] == "growth")
+    """Builds both drivers into tmp and returns every source file behind them."""
+    # Compiler errors go to stderr, which stays visible.
+    done = subprocess.run(["cargo", "build", "--quiet", "--offline", "--locked", "--release", "--features", "internals", "--bench", "growth",
+                           "--message-format=json-render-diagnostics"], cwd=root, stdout=subprocess.PIPE, text=True)
+    if done.returncode:
+        raise SystemExit("benchmark driver not built")
+    made = {m["target"]["name"]: m for m in map(json.loads, done.stdout.splitlines()) if m.get("reason") == "compiler-artifact"}
+    driver = made["growth"]["executable"]
+    library = next(f for f in made["zeno_filter"]["filenames"] if f.endswith(".rlib"))
     # Work on copies, so that rebuilding does not disturb a running experiment.
     shutil.copy(driver, tmp / "growth")
     if platform.machine() in ("arm64", "aarch64"):
@@ -50,6 +59,7 @@ def build(tmp):
                            "benches/official.cpp", "-o", str(tmp / "official")], cwd=root, capture_output=True, text=True)
     if done.returncode:
         print("official C++ filter not built, its rows will be missing:\n" + done.stderr[-600:])
+    return compiled_files(driver) | compiled_files(library) | {root / "Cargo.toml", root / "Cargo.lock", root / "benches/official.cpp"}
 
 def job(pass_, trial=0, seed=42, **args):
     return dict(pass_=pass_, trial=trial, seed=seed, args=args)
@@ -134,8 +144,7 @@ def failure_list(bad):
 def throughput_summary(runs, _):
     out = ""
     for (kind, n), rows in groups(runs, "workload", "n").items():
-        ok = [r for r in rows if r["status"] == 0]
-        by = groups(ok, "impl", "r")
+        by = groups(rows, "impl", "r")
         base = by.get(("zeno", 4), [])
         hashed = " Includes hashing the keys with MurmurHash64A." if any(r.get("hash") == 1 for r in rows) else ""
         out += f"\n### {kind}, n = {n}\n\nThread CPU time per operation in ns, median [IQR].{hashed}\n\n" + table(
@@ -154,8 +163,6 @@ def latency_summary(runs, _):
 def steps_summary(_, growths):
     out = []
     shown = lambda x, digits: "–" if math.isnan(x) else f"{x:.{digits}f}"
-    # A run that failed later stays in the raw data and in the list of failures.
-    growths = [g for g in growths if g["status"] == 0]
     for v in groups(growths, "impl", "r", "w0", "regime", "alpha").values():
         late = [g for g in v if int(g["slots"]) >= 1 << 14] or v
         size = lambda g: max(int(g["heap_before"]), int(g["heap_live"]))
@@ -171,7 +178,7 @@ def steps_summary(_, growths):
                      "hit before", "miss before", "hit after", "miss after"], out))
 
 def narrow_summary(_, growths):
-    late = [g for g in growths if g["status"] == 0 and int(g["slots_before"]) >= 1 << 14 and g["insert_cpu"] != "NaN"]
+    late = [g for g in growths if int(g["slots_before"]) >= 1 << 14 and g["insert_cpu"] != "NaN"]
     by = groups(late, "r", "w0", "regime", "slots_before")
     return ("\nRight before a growth step, when the table is fullest. CPU ns, median over seeds; inserts since the step before.\n\n"
             + table(["", "slots", "keys", "longest cluster", "insert", "hit", "miss"],
@@ -186,7 +193,7 @@ def fpr_summary(runs, _):
         ["", "seed", "periods", "slot bits", "bits/key", "false positives", "queries", "rate", "interval"],
         [[label(r), r["seed"], r.get("period", ""), r.get("w", ""), f"{float(r.get('bits_per_key') or 8 * int(r['bytes']) / int(r['len'])):.2f}",
           r["fp"], r["negatives"], f"{float(r['fpr']):.3g}",
-          f"{float(r['fpr_low']):.3g} – {float(r['fpr_high']):.3g}" if "fpr_low" in r else ""] for r in last.values() if "fpr" in r])
+          f"{float(r['fpr_low']):.3g} – {float(r['fpr_high']):.3g}" if "fpr_low" in r else ""] for r in last.values()])
 
 def voids_summary(runs, _):
     return "\nWall ns; three quarters of the old keys removed after eight doublings, then one more doubling.\n\n" + table(
@@ -204,14 +211,17 @@ def directory_summary(runs, _):
 
 def pairs(items):
     """Every competitor in every trial, rotated so that nobody always goes first."""
-    return [job(p, trial=t, seed=SEEDS[t % 3], **items_[(k + t) % len(items_)][1])
-            for t in range(TRIALS) for items_ in [items] for k in range(len(items_))
-            for p in [items_[(k + t) % len(items_)][0]]]
+    jobs = []
+    for t in range(TRIALS):
+        first = t % len(items)
+        for pass_, args in items[first:] + items[:first]:
+            jobs.append(job(pass_, trial=t, seed=SEEDS[t % 3], **args))
+    return jobs
 
 def competitors(n, workload, rs=(1, 2, 4, 8)):
     who = [dict(impl="zeno", r=r) for r in rs] + [dict(impl="copy", r=1), dict(impl="static", r=1)]
     if workload != "churn":
-        who.append(dict(impl="bloom", r=1, fpr=0.0003))
+        who.append(dict(impl="bloom", r=1, target=0.0003))
     if workload == "uniform":
         # The published filter hashes its keys itself, so everyone else has to
         # pay for the same hash function here.
@@ -228,13 +238,13 @@ def cases(suite):
     if suite in ("memory", "all"):
         yield "e2-memory", [job("steps", impl=i, r=r, w0=16, n=m1) for r in (1, 2, 4, 8) for i in ("zeno", "copy", "official")] + [
             job("steps", impl=i, r=r, w0=8, regime="widening", n=m1) for r in (1, 4) for i in ("zeno", "copy")] + [
-            job("steps", impl="bloom", r=1, n=m1, fpr=0.0003)], steps_summary, True
+            job("steps", impl="bloom", r=1, n=m1, target=0.0003)], steps_summary, True
     if suite in ("fpr", "all"):
         yield "e3-rates", [job("fpr", seed=s, impl="zeno", r=2, w0=w, regime=g, n=m1, negatives=NEGATIVES[w, g])
                            for w in (4, 8, 12, 16) for g in ("fixed", "widening") for s in SEEDS], fpr_summary, True
         yield "e7-rates", [job("fpr", seed=s, n=m1, negatives=1 << 22, **who) for s in SEEDS for who in (
             *(dict(impl="zeno", r=r, w0=16) for r in (1, 2, 4, 8)), dict(impl="static", r=1, w0=16), dict(impl="static", r=1, w0=13),
-            dict(impl="bloom", r=1, fpr=0.0003), *(dict(impl="official", r=r, w0=16) for r in (1, 2, 4)))], fpr_summary, True
+            dict(impl="bloom", r=1, target=0.0003), *(dict(impl="official", r=r, w0=16) for r in (1, 2, 4)))], fpr_summary, True
     if suite in ("timing", "all"):
         yield "e1-steps", [job("steps", impl="zeno", r=r, alpha=900, n=m1, probes=100000) for r in (1, 2, 3, 4, 8)] + [
             job("steps", impl="zeno", r=4, alpha=a, n=m1, probes=100000) for a in (750, 850, 950)], steps_summary, False
@@ -275,10 +285,9 @@ def command(*cmd):
 
 def main():
     suites, broken = sys.argv[1:] or ["smoke"], 0
-    ident = source_id()
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
-        build(tmp)
+        ident = source_id(build(tmp))
         for suite in suites:
             found = list(cases(suite))
             if not found:
@@ -289,6 +298,8 @@ def main():
                     done = list(pool.map(lambda j: execute(tmp, j), jobs))
                 runs, growths = [r for a, _ in done for r in a], [g for _, b in done for g in b]
                 bad = failures(runs, growths)
+                # Failed runs stay in the raw data and in the list of failures.
+                whole = [[r for r in rows if r["status"] == 0] for rows in (runs, growths)]
                 broken += sum(r.get("impl") != "official" for r in bad)
                 out = root / "results" / ident / name
                 out.mkdir(parents=True, exist_ok=True)
@@ -305,7 +316,7 @@ def main():
                     jobs=[dict(pass_=j["pass_"], trial=j["trial"], seed=j["seed"], **j["args"]) for j in jobs])
                 (out / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
                 (out / "summary.md").write_text(f"# {name}\n\nLoad average {load[0]:.0f} on {os.cpu_count()} cores at the start.\n"
-                                                + summary(runs, growths) + failure_list(bad))
+                                                + summary(*whole) + failure_list(bad))
                 (out / "reproduce.sh").write_text(f"#!/bin/sh\n# Sources must hash to {ident}.\nset -eu\ncd \"$(dirname \"$0\")/../../..\"\n"
                                                   f"python3 scripts/bench.py {suite}\n")
                 (out / "reproduce.sh").chmod(0o755)

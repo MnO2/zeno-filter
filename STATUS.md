@@ -105,6 +105,46 @@
 
 `docs/benchmarks.md` 的數字是修正前的引擎量的，沒有重跑。從程式碼看，一般情況下插入路徑不變，刪除 void 時多一次布林判斷。
 
+## 檢視後的小修正　2026-12-23
+
+引擎行為不變，`./scripts/check.sh candidate` 通過。
+
+- `bench.py` 的來源雜湊原本漏了 `tests/support/heap.rs` 和 `harness/upstream-hashes.txt`，兩者都會編進基準程式。補上後已與編譯器列出的輸入核對。同一份程式碼的來源 id 會和以前不同，舊的結果目錄不受影響。
+- 基準程式建置失敗時，`bench.py` 會顯示編譯錯誤，不再只有結束代碼。
+- `insert_hash` 與 `remove_known_hash` 的 rustdoc 列出所有可能的錯誤，`docs/01-api.md` 的 `Error` 補上 `Corrupted`（D7 新增，當時漏列）。
+
+## 清理與 offset 加寬　2026-12-23
+
+審視後依序修正兩個小錯、清理程式，再把每個單位的 offset 由 1 byte 改為 2 bytes。答案、誤報率與公開介面不變。
+
+**修正**
+
+- `internals::remembered_bits` 的說明寫反了：刪掉的 void 會立刻從計數中消失，不會等到清理。`lazy_equals_eager` 現在逐步比對這個計數。
+- 有 Bloom 組當掉時，`bench.py` 的誤報率彙整會跟著當掉，後面的項目不會執行。原因是失敗紀錄的參數 `fpr` 被當成量測值。參數改名為 `target`，失敗組一律不進彙整，仍列在失敗清單。
+
+**清理**
+
+- 移除 `Table::close` 多餘的一次清位、`shift_up` 與 `shift_down` 沒人用的傳回值。同一週期內的標記槽數改由 `growth::plan` 接手。
+- 刪除與 `tests/contract.rs` 內容相同的 `harness/adapter.rs.in`。`Lockstep::new` 不再重複接收 `Config` 已有的參數。
+- `bench.py` 的來源 id 改由編譯器列出的輸入檔計算，不再手動維護清單。各項目的工作清單與改寫前逐項相同。
+- `Error::ScratchLimit` 依決定保留。
+
+**offset 加寬**　理由、代價與界線見 `docs/decisions.md` D14。4 位元、2^21 槽時查無由 1,781 降到 50 ns；偏斜 digest 65,536 筆時由 6.5 µs 降到 0.03 µs。每 64 槽多 1 byte。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。向量未變 | `./scripts/check.sh candidate` |
+| 新測試 | `displacement_beyond_the_stored_offset` 讓位移超過 65,535。單元測試的上限降為 255，小表格也會飽和 | `cargo test --test properties` |
+| 證明 | `offset_saturation_refines` 改為對任意上限成立。只涵蓋模型 | `python3 scripts/audit.py` |
+| 突變 | 新增 `offset-wraps`，21 個全部被抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 300 × 10,000 次操作，種子 910001，通過 | `ZENO_SOAK_CASES=300 ZENO_SOAK_SEED=910001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 60 秒，`legal` 314,842 次、`hostile` 571,251 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| Linux | 只有 `cargo check --target x86_64-unknown-linux-gnu`，通過 | – |
+| 基準 | `narrow`、`memory`、`fpr` 與 `skew` 重跑，零漏報。唯一的失敗組是已知會當掉的官方 C++ r=8 | `python3 scripts/bench.py narrow memory fpr`；`skew` 屬於 `timing` |
+
+`docs/benchmarks.md` 其餘的計時仍是 1 byte offset 時量的，沒有重跑。直接對照時，8 與 16 位元槽看不出差別。
+
 ## 尚未驗證
 
 - **Linux、x86-64**　沒有實機。只做過 `cargo check --target x86_64-unknown-linux-gnu`。

@@ -33,7 +33,7 @@ impl ZenoFilter {
 pub enum Error {
     InvalidConfig(ConfigError), Full, CapacityLimit, HashBitsExhausted,
     WidthLimit, CountOverflow, LayoutOverflow, ScratchLimit,
-    Allocation, NoMatch,
+    Allocation, NoMatch, Corrupted,
 }
 ```
 

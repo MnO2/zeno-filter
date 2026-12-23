@@ -35,7 +35,7 @@ cargo test --features internals --test lean_vectors
 | P3 | `counter_roundtrip` `digit_count_fits` `decode_consumes_positive` `markers_roundtrip` `run_roundtrip` | 計數、標記區與整個 run 可還原，解碼必前進 | `encode_entry` `decode_entry` `Marks::{encode,decode}` | `counted_entries`、`marks_round_trip_and_never_grow_when_lowered` |
 | P3 | `packed_set_get` `other_bits_unchanged` `widen_refines` | 寫一槽不動其他位元；重新排列後內容相同 | `Directory::{get,set}` `widen_block` | `packed_access_touches_one_slot`、`widening_keeps_contents_with_mixed_layouts` |
 | P4 | `rank_select_inverse` `run_bounds` `append_decode` | 兩個點陣加 offset 足以找回 run 的首尾與內容 | `Table::find` | `random_splices_match_the_naive_layout` |
-| P4 | `offset_saturation_refines` | 255 代表重算，任何較早的精確 offset 都能算回真值 | `true_offset` | `saturated_offsets` |
+| P4 | `offset_saturation_refines` | offset 存到上限為止，上限值代表重算，任何較早的精確 offset 都能算回真值。對任意上限成立，Rust 用 65535，單元測試用 255 | `true_offset` | `saturated_offsets`、`displacement_beyond_the_stored_offset` |
 | P4 | `insert_slot` `erase_decode` `shift_preserves_others` `shift_ends` `shift_offsets` | 插入或移除一槽只移動到第一個空槽為止，offset 恰好各加一 | `Table::{open,close}` | `random_splices…`、`boundary_shapes` |
 | P5 | `dyadic_laminar` `singleton_escape` `innermost_is_longest` `void_double_cover` | 標記計數即 void 區間；端點比穿過者短；倍增可就地完成 | `Marks::split` | `split_matches_the_interval_definition` |
 | P5 | `defer_live` `defer_consume` `singles_consume` | 延遲刪除的狀態轉換 | `Marks::{is_live,consume}` | `short_operation_strings_exhaustively` |

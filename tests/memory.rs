@@ -47,7 +47,7 @@ fn heap_use_is_what_the_filter_reports() {
             // is reallocated. The largest block is about sqrt(slots) units.
             let largest = 8
                 * (after.allocated_slots as f64).sqrt() as usize
-                * (17 + 8 * usize::from(after.slot_bits))
+                * (18 + 8 * usize::from(after.slot_bits))
                 / 64;
             let allowed = largest.max(2 * after.directory_bytes as usize);
             assert!(

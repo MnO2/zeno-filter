@@ -118,15 +118,19 @@ fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Children {
     out
 }
 
-/// Computes the slots a step to `new` needs. Marks must be exact if the step
-/// ends a period.
-pub(crate) fn plan(table: &Table, old: &Geometry, new: &Geometry) -> Plan {
+/// Computes the slots a step to `new` needs. `marker_slots` are the marker slots
+/// now, which only a doubling changes. Marks must be exact if the step is one.
+pub(crate) fn plan(table: &Table, old: &Geometry, new: &Geometry, marker_slots: usize) -> Plan {
     let doubling = new.q != old.q;
     let to = u32::from(new.w);
-    let mut p = Plan::default();
-    let mut next = 0; // end of the final layout so far
-                      // Largest distance by which an old run is ahead of the new slots before it,
-                      // measured at its start and after its end.
+    let mut p = Plan {
+        marker_slots: if doubling { 0 } else { marker_slots },
+        ..Plan::default()
+    };
+    // End of the final layout so far.
+    let mut next = 0;
+    // Largest distance by which an old run is ahead of the new slots before it,
+    // measured at its start and after its end.
     let (mut lead, mut clear) = (0usize, 0usize);
     let mut place = |slot: usize, len: usize| {
         if len > 0 {

@@ -4,7 +4,7 @@ use crate::codec::{encode_entry, mid_code, Marks};
 use crate::error::{InvariantError, InvariantKind};
 use crate::geometry::Geometry;
 use crate::runs::Entries;
-use crate::storage::UNIT;
+use crate::storage::{SATURATED, UNIT};
 use crate::table::{Run, Table};
 
 /// Totals recomputed from the stored runs.
@@ -43,7 +43,7 @@ pub(crate) fn check(table: &Table, geo: &Geometry) -> Result<Totals, InvariantEr
     let mut next = 0;
     for u in 0..table.dir.units() {
         let reach = usize::saturating_sub(next, u * UNIT);
-        if usize::from(table.dir.offset(u)) != reach.min(255) {
+        if usize::from(table.dir.offset(u)) != reach.min(SATURATED.into()) {
             return broken(K::Offset, u);
         }
         let mut occupied = table.dir.occupied(u);

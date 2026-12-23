@@ -35,7 +35,7 @@ assert!(filter.is_empty());
 
 ## The contract
 
-1. **Hash first.** Pass complete, evenly distributed 64-bit digests, always from the same hash function and seed. Sequential IDs or digests that share their leading bits make every operation slow.
+1. **Hash first.** Pass complete, evenly distributed 64-bit digests, always from the same hash function and seed. Sequential IDs or digests that share their leading bits make inserts and removals slow, and in large filters lookups too.
 2. **Every insert counts.** Insert the same digest twice and it takes two removes. Never skip an insert because the filter already answers `true`.
 3. **Remove only what you can prove is present**, for example because the store just deleted it. Removing a digest that merely tests positive can take away another digest's entry, and the first promise above no longer holds.
 4. **`true` means "maybe".** Check the store.
@@ -56,9 +56,9 @@ With `Regime::Fixed`, the default, entries lose one digest bit at each doubling.
 
 | `slot_bits` | fixed: rate | fixed: bits/key | widening: rate | widening: bits/key |
 |---|---|---|---|---|
-| 8 | 6.5 % | 14.6 | 1.4 % | 23.2 |
-| 12 | 0.42 % | 20.3 | 0.088 % | 28.9 |
-| 16 | 0.026 % | 26.0 | 0.0056 % | 34.6 |
+| 8 | 6.5 % | 14.8 | 1.4 % | 23.4 |
+| 12 | 0.42 % | 20.5 | 0.088 % | 29.1 |
+| 16 | 0.026 % | 26.2 | 0.0056 % | 34.8 |
 
 If you know the final size in advance, start with a large enough `q` instead: entries keep all their bits and nothing has to grow.
 
@@ -68,13 +68,13 @@ If you know the final size in advance, start with a large enough `q` instead: en
 
 | | ns per insert | longest growth step | hit / miss | peak bits/key | false positives |
 |---|---|---|---|---|---|
-| 1 step per doubling | 159 | 34 ms | 44 / 28 ns | 47.4 | 0.019 % |
-| 2 steps | 185 | 23 ms | 52 / 36 ns | 33.5 | 0.026 % |
-| 4 steps | 251 | 26 ms | 51 / 35 ns | 28.2 | 0.030 % |
-| 8 steps | 377 | 28 ms | 51 / 35 ns | 25.9 | 0.033 % |
-| 1 step, building a new table | 210 | 61 ms | 45 / 27 ns | 71.1 | – |
+| 1 step per doubling | 159 | 34 ms | 44 / 28 ns | 47.8 | 0.019 % |
+| 2 steps | 185 | 23 ms | 52 / 36 ns | 33.8 | 0.026 % |
+| 4 steps | 251 | 26 ms | 51 / 35 ns | 28.4 | 0.030 % |
+| 8 steps | 377 | 28 ms | 51 / 35 ns | 26.0 | 0.033 % |
+| 1 step, building a new table | 210 | 61 ms | 45 / 27 ns | 71.6 | – |
 | published C++ filter, 4 steps | 754 | 101 ms | 63 / 43 ns | 30.1 | 0.032 % |
-| table of the right size from the start | 61 | none | 42 / 26 ns | 36.7 | 0.0015 % |
+| table of the right size from the start | 61 | none | 42 / 26 ns | 36.9 | 0.0015 % |
 | scalable Bloom filter | 34 | none | 46 / 139 ns | 68.4 | 0.036 % |
 
 More steps save memory. Beyond two they do not shorten the longest pause, because every step rewrites the whole table. The C++ filter ran without its x86 vector code here. [docs/benchmarks.md](docs/benchmarks.md) has the method, more sizes and workloads, and the cases this crate loses.
@@ -83,8 +83,8 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 
 - **Growth is synchronous.** The insert that triggers it waits for the whole step, which takes time proportional to the table. There is no hard real-time bound.
 - **More steps mean more work.** Eight steps per doubling move each entry about 12 times, one step about twice.
-- **Skewed digests are slow.** All operations slow down in proportion to the longest cluster. With half of all digests in one sixteenth of the range, an insert took 0.7 µs at 4,096 keys and 8 µs at 65,536, a removal 21 µs.
-- **Very narrow slots get slow as the filter grows**, even with uniform digests. An entry starts with `slot_bits - 1` digest bits and loses one per doubling. After that it needs a marker on every position it might belong to, and the longest cluster roughly doubles with each further doubling. With 4-bit slots, starting from 2⁸, an insert took 0.15 µs and a miss 0.04 µs at 2¹⁶ slots, 1.5 µs and 1.8 µs at 2²¹. With 8-bit slots the clusters were five times as long as with 16 bits at 2²³ slots, but operations were not slower yet. Widening does not prevent this.
+- **Skewed digests are slow.** Inserts and removals slow down in proportion to the longest cluster. With half of all digests in one sixteenth of the range, an insert took 0.6 µs at 4,096 keys and 6 µs at 65,536, a removal 9 µs. Lookups stayed below 0.1 µs up to 131,072 keys. Once entries sit more than about 65,000 slots away from their position they slow down as well, to 4–6 µs at 262,144 keys.
+- **Very narrow slots get slow as the filter grows**, even with uniform digests. An entry starts with `slot_bits - 1` digest bits and loses one per doubling. After that it needs a marker on every position it might belong to, and the longest cluster roughly doubles with each further doubling. With 4-bit slots, starting from 2⁸, an insert took 0.15 µs at 2¹⁶ slots, 1.0 µs at 2²¹ and 6 µs at 2²⁴. Lookups hardly suffer: a miss took 0.05 µs at 2²¹ slots and 0.13 µs at 2²⁴. With 8-bit slots the clusters were five times as long as with 16 bits at 2²³ slots, but operations were not slower yet. Widening does not prevent this.
 - The false-positive rate is not constant. It depends on the number of doublings and assumes that digests do not depend on the filter's contents. It is no protection against someone who can choose keys and observe answers.
 - A digest can still test positive after its last copy was removed, until the next doubling settles the removal. If the filter cannot grow, the insert that needs room settles all removals in one pass over the table. From then on, removals settle at once, until the filter grows again.
 - The table does not shrink.
@@ -98,7 +98,7 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 | No false negatives | Lean 4 proof about a model of the algorithm, including slot codes, void markers, delayed removes and in-place growth |
 | The code follows the model | Tests, not a proof: both run the same operations and every occupied slot is compared; two more independent models run in lockstep; exhaustive small cases; fuzzing |
 | Error safety | Every allocation made to fail in turn |
-| The tests notice mistakes | 20 deliberate errors, each caught |
+| The tests notice mistakes | 21 deliberate errors, each caught |
 
 Verified on Apple Silicon with macOS and Rust 1.97; all tests also pass with the declared minimum version 1.85. **Not yet verified:** Linux and x86-64. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
 

@@ -1,7 +1,7 @@
 //! Bit-packed slot storage behind a two-level resizable directory.
 //!
 //! Slots are grouped into units of 64. A unit of slot width `w` is
-//! `17 + 8 * w` bytes: an offset byte, the occupied bits, the run-end bits, and
+//! `18 + 8 * w` bytes: a two-byte offset, the occupied bits, the run-end bits, and
 //! the slots. Units live in data blocks whose number and size double
 //! alternately, so `n` units need about `sqrt(n)` directory entries and appending
 //! capacity never moves existing units. Every data block records the width it is
@@ -12,8 +12,16 @@ use crate::error::Error;
 
 /// Slots per unit.
 pub(crate) const UNIT: usize = 64;
+/// Position of the occupied bits in a unit, right after the offset.
+const OCCUPIED: usize = 2;
+/// Position of the run-end bits in a unit.
+const ENDS: usize = OCCUPIED + 8;
 /// Bytes of a unit ahead of its slots.
-pub(crate) const HEADER: usize = 17;
+pub(crate) const HEADER: usize = ENDS + 8;
+
+/// Offset meaning "this much or more, recompute". Unit tests lower it, so that
+/// small tables get there as well; `tests/properties.rs` reaches the real one.
+pub(crate) const SATURATED: u16 = if cfg!(test) { 255 } else { u16::MAX };
 
 /// Bytes per unit for slot width `w`.
 pub(crate) const fn stride(w: u8) -> usize {
@@ -253,44 +261,44 @@ impl Directory {
         (&mut b.bytes[inside * s..][..s], b.width as usize)
     }
 
-    /// Stored offset byte of unit `u`.
+    /// Stored offset of unit `u`.
     #[inline]
-    pub fn offset(&self, u: usize) -> u8 {
-        self.unit(u).0[0]
+    pub fn offset(&self, u: usize) -> u16 {
+        self.head(u).0
     }
 
     #[inline]
-    pub fn set_offset(&mut self, u: usize, v: u8) {
-        self.unit_mut(u).0[0] = v;
+    pub fn set_offset(&mut self, u: usize, v: u16) {
+        self.unit_mut(u).0[..OCCUPIED].copy_from_slice(&v.to_le_bytes());
     }
 
-    /// Offset byte and occupied bits of unit `u`.
+    /// Stored offset and occupied bits of unit `u`.
     #[inline]
-    pub fn head(&self, u: usize) -> (u8, u64) {
+    pub fn head(&self, u: usize) -> (u16, u64) {
         let (b, _) = self.unit(u);
-        (b[0], word(b, 1))
+        (u16::from_le_bytes([b[0], b[1]]), word(b, OCCUPIED))
     }
 
     /// Occupied bits: lane `j` is set if canonical slot `64 u + j` has a run.
     #[inline]
     pub fn occupied(&self, u: usize) -> u64 {
-        word(self.unit(u).0, 1)
+        word(self.unit(u).0, OCCUPIED)
     }
 
     #[inline]
     pub fn set_occupied(&mut self, u: usize, v: u64) {
-        put_word(self.unit_mut(u).0, 1, v);
+        put_word(self.unit_mut(u).0, OCCUPIED, v);
     }
 
     /// Run-end bits: lane `j` is set if a run ends at physical slot `64 u + j`.
     #[inline]
     pub fn ends(&self, u: usize) -> u64 {
-        word(self.unit(u).0, 9)
+        word(self.unit(u).0, ENDS)
     }
 
     #[inline]
     pub fn set_ends(&mut self, u: usize, v: u64) {
-        put_word(self.unit_mut(u).0, 9, v);
+        put_word(self.unit_mut(u).0, ENDS, v);
     }
 
     /// Reads slot `s`, keeping the low `w` bits.
@@ -337,11 +345,10 @@ impl Directory {
         }
     }
 
-    /// Moves lanes `lo..hi` of unit `u` up by one and stores `carry` in lane
-    /// `lo`. Returns the previous value of lane `hi`.
-    pub fn shift_up(&mut self, u: usize, lo: usize, hi: usize, carry: u64) -> u64 {
+    /// Moves lanes `lo..hi` of unit `u` up by one, over lane `hi`, and stores
+    /// `carry` in lane `lo`.
+    pub fn shift_up(&mut self, u: usize, lo: usize, hi: usize, carry: u64) {
         let (b, width) = self.unit_mut(u);
-        let out = lane(b, hi, width);
         let (from, to) = (lo * width, (hi + 1) * width);
         for i in (from / 64..=(to - 1) / 64).rev() {
             let at = HEADER + 8 * i;
@@ -355,14 +362,12 @@ impl Directory {
             put_word(b, at, x & !m | (x << width | below) & m);
         }
         put_lane(b, lo, width, carry);
-        out
     }
 
-    /// Moves lanes `lo+1..=hi` of unit `u` down by one and stores `carry` in lane
-    /// `hi`. Returns the previous value of lane `lo`.
-    pub fn shift_down(&mut self, u: usize, lo: usize, hi: usize, carry: u64) -> u64 {
+    /// Moves lanes `lo+1..=hi` of unit `u` down by one, over lane `lo`, and stores
+    /// `carry` in lane `hi`.
+    pub fn shift_down(&mut self, u: usize, lo: usize, hi: usize, carry: u64) {
         let (b, width) = self.unit_mut(u);
-        let out = lane(b, lo, width);
         let (from, to) = (lo * width, (hi + 1) * width);
         for i in from / 64..=(to - 1) / 64 {
             let at = HEADER + 8 * i;
@@ -376,7 +381,6 @@ impl Directory {
             put_word(b, at, x & !m | (x >> width | above) & m);
         }
         put_lane(b, hi, width, carry);
-        out
     }
 }
 
@@ -509,12 +513,12 @@ mod tests {
                 (62, 63),
             ] {
                 let (mut d, mut v) = filled(width, 7);
-                assert_eq!(d.shift_up(1, lo, hi, 3), v[64 + hi]);
+                d.shift_up(1, lo, hi, 3);
                 v.remove(64 + hi);
                 v.insert(64 + lo, 3);
                 let all: Vec<u64> = (0..v.len()).map(|s| d.get(s, width.into())).collect();
                 assert_eq!(all, v, "up w={width} {lo}..{hi}");
-                assert_eq!(d.shift_down(1, lo, hi, 9), v[64 + lo]);
+                d.shift_down(1, lo, hi, 9);
                 v.remove(64 + lo);
                 v.insert(64 + hi, 9);
                 let all: Vec<u64> = (0..v.len()).map(|s| d.get(s, width.into())).collect();

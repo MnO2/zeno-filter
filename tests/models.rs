@@ -7,7 +7,7 @@ use zeno_filter::{Config, Regime};
 const REGIMES: [Regime; 2] = [Regime::Fixed, Regime::Widening];
 
 fn lockstep(q: u8, w: u8, r: u8, regime: Regime) -> Lockstep {
-    Lockstep::new(Config::new(q, w, r), q, w, r, regime)
+    Lockstep::new(Config::new(q, w, r), regime)
 }
 
 /// Every answer over the whole representable prefix domain, at every step of a
@@ -100,7 +100,7 @@ fn churn_at_the_limit() {
             let cfg = Config::new(q, w, r)
                 .with_max_q(max_q)
                 .with_auto_grow(auto_grow);
-            let mut s = Lockstep::new(cfg, q, w, r, regime);
+            let mut s = Lockstep::new(cfg, regime);
             let mut rng = Rng(u64::from(w) << 8 | u64::from(r));
             let mut live = VecDeque::new();
             // Fill it up, oldest digests first in line for removal.

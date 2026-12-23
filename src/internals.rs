@@ -68,8 +68,8 @@ pub fn longest_cluster(filter: &ZenoFilter) -> usize {
 }
 
 /// Copies stored per number of remembered digest bits: index 0 counts voids,
-/// index `m` entries with `m` bits left. Settles nothing, so deferred deletes
-/// still count.
+/// index `m` entries with `m` bits left. A void is gone from the count as soon as
+/// it is deleted, even while its markers still wait to be settled.
 #[must_use]
 pub fn remembered_bits(filter: &ZenoFilter) -> [u64; 33] {
     let table = filter.table();

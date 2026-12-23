@@ -5,7 +5,7 @@ mode=${1:-bootstrap}
 case "$mode" in bootstrap|candidate) ;; *) echo "usage: $0 bootstrap|candidate" >&2; exit 2;; esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-rustfmt --edition 2021 --check harness/*.rs harness/adapter.rs.in
+rustfmt --edition 2021 --check harness/*.rs
 rustc -Dwarnings --edition 2021 -O --test harness/contract.rs -o "$tmp/oracle"
 "$tmp/oracle"
 rustc -Dwarnings --edition 2021 -O harness/trace.rs -o "$tmp/trace"

@@ -180,3 +180,41 @@ fn false_positive_rate_matches_the_stored_prefixes() {
         }
     }
 }
+
+/// Runs pushed further from home than a stored offset can tell are still found,
+/// while the pile builds up, wears down and grows.
+#[test]
+fn displacement_beyond_the_stored_offset() {
+    let mut f = ZenoFilter::new(Config::new(17, 8, 1).with_auto_grow(false)).unwrap();
+    // 120 different codes on each of the first 620 quotients.
+    let digest = |quotient: u64, code: u64| quotient << 47 | code << 40;
+    let mut live = Vec::new();
+    for quotient in 0..620 {
+        live.extend((0..120).map(|code| digest(quotient, code)));
+        for &h in &live[live.len() - 120..] {
+            f.insert_hash(h).unwrap();
+        }
+        if quotient % 62 == 61 {
+            f.validate().unwrap();
+        }
+    }
+    let check = |f: &ZenoFilter, live: &[u64]| {
+        f.validate().unwrap();
+        assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+        // Quotients without a run under and behind the pile.
+        assert!((620..80_000).all(|quotient| !f.may_contain_hash(digest(quotient, 1))));
+    };
+    // The last quotient starts this far to the right of its own slot.
+    assert!(live.len() - 120 - 619 > usize::from(u16::MAX));
+    check(&f, &live);
+    f.grow_one().unwrap();
+    check(&f, &live);
+    // Taking from the front moves everything behind it back below the limit.
+    for (k, h) in live.drain(..9_000).enumerate() {
+        f.remove_known_hash(h).unwrap();
+        if k % 1_000 == 0 {
+            f.validate().unwrap();
+        }
+    }
+    check(&f, &live);
+}

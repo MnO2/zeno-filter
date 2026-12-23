@@ -28,7 +28,7 @@ pub fn replay(case: &Case) {
     let cfg = Config::new(case.q, case.w, case.r)
         .with_load_permille(case.permille)
         .with_max_q(case.max_q);
-    let mut s = Lockstep::new(cfg, case.q, case.w, case.r, case.regime);
+    let mut s = Lockstep::new(cfg, case.regime);
     for (k, &op) in case.ops.iter().enumerate() {
         let stats = s.filter.stats();
         AT.set((k, stats.q, stats.epoch));

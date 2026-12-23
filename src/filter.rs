@@ -117,9 +117,14 @@ impl ZenoFilter {
     ///
     /// # Errors
     ///
-    /// The digest was not added. [`Error::Full`] if growth is needed but
-    /// disabled; otherwise the limit or allocation failure that stopped it.
-    /// Growth steps completed before the failure are kept.
+    /// The digest was not added. Growth steps completed before the failure are
+    /// kept.
+    ///
+    /// [`Error::Full`] if growth is needed but disabled, or the error of
+    /// [`grow_one`](Self::grow_one) that stopped it. [`Error::LayoutOverflow`] or
+    /// [`Error::Allocation`] also if the digest itself needed more slots,
+    /// [`Error::CountOverflow`] if [`len`](Self::len) is at its limit of 2^60, and
+    /// [`Error::Corrupted`] if the stored data does not decode.
     pub fn insert_hash(&mut self, h: u64) -> Result<(), Error> {
         if self.is_loaded() {
             self.make_room()?;
@@ -217,7 +222,9 @@ impl ZenoFilter {
     /// # Errors
     ///
     /// The filter is unchanged. [`Error::NoMatch`] if nothing stored covers
-    /// `h`, [`Error::Allocation`] if recording the removal needed more slots.
+    /// `h`, [`Error::LayoutOverflow`] or [`Error::Allocation`] if recording the
+    /// removal needed more slots that could not be had, and [`Error::Corrupted`]
+    /// if the stored data does not decode.
     pub fn remove_known_hash(&mut self, h: u64) -> Result<(), Error> {
         let quotient = self.geo.quotient(h);
         let slot = self.geo.slot_of(quotient) as usize;
@@ -302,10 +309,7 @@ impl ZenoFilter {
         if new.q != self.geo.q {
             self.settle();
         }
-        let mut plan = growth::plan(&self.table, &self.geo, &new);
-        if new.q == self.geo.q {
-            plan.marker_slots = self.marker_slots as usize;
-        }
+        let plan = growth::plan(&self.table, &self.geo, &new, self.marker_slots as usize);
         Ok((new, plan))
     }
 

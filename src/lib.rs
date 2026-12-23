@@ -51,8 +51,9 @@
 //! matches everything at its position, and every further doubling doubles the
 //! number of adjacent positions it covers, at the cost of one marker in each.
 //! Such stretches hold more slots than positions. The longest cluster grows with
-//! them, and eventually the time of every operation, even if the digests are
-//! perfectly distributed. Prefer `slot_bits` above the expected number of
+//! them, even if the digests are perfectly distributed, and with it the time to
+//! insert and remove. Lookups follow once entries sit more than about 65,000 slots
+//! away from their position. Prefer `slot_bits` above the expected number of
 //! doublings. Widening does not help here, because the oldest entries keep the
 //! width they were born with.
 //!

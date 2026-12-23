@@ -29,26 +29,26 @@
 <text x="181.6" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">widening slots</text>
 <circle cx="294.0" cy="62" r="5" fill="#00b894"/>
 <text x="304.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">other filters</text>
-<circle cx="137.8" cy="117.6" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
-<text x="128.8" y="121.6" fill="#191919" text-anchor="end" font-size="12" font-weight="400">4 bits</text>
-<circle cx="108.4" cy="170.4" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
-<text x="99.4" y="174.4" fill="#191919" text-anchor="end" font-size="12" font-weight="400">8 bits</text>
-<circle cx="163.7" cy="237.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
-<text x="154.7" y="241.0" fill="#191919" text-anchor="end" font-size="12" font-weight="400">12 bits</text>
-<circle cx="218.9" cy="305.2" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
-<text x="209.9" y="309.2" fill="#191919" text-anchor="end" font-size="12" font-weight="400">16 bits</text>
-<circle cx="136.1" cy="143.3" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<text x="145.1" y="147.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">4 bits</text>
-<circle cx="191.3" cy="207.8" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<text x="200.3" y="211.8" fill="#191919" text-anchor="start" font-size="12" font-weight="400">8 bits</text>
-<circle cx="246.6" cy="275.1" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<text x="255.6" y="279.1" fill="#191919" text-anchor="start" font-size="12" font-weight="400">12 bits</text>
-<circle cx="301.8" cy="342.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
-<text x="310.8" y="346.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">16 bits</text>
-<circle cx="321.5" cy="374.5" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="330.5" y="378.5" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 16 bits</text>
-<circle cx="263.1" cy="323.3" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
-<text x="272.1" y="327.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 13 bits</text>
+<circle cx="141.3" cy="117.6" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="132.3" y="121.6" fill="#191919" text-anchor="end" font-size="12" font-weight="400">4 bits</text>
+<circle cx="110.2" cy="170.4" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="101.2" y="174.4" fill="#191919" text-anchor="end" font-size="12" font-weight="400">8 bits</text>
+<circle cx="165.4" cy="237.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="156.4" y="241.0" fill="#191919" text-anchor="end" font-size="12" font-weight="400">12 bits</text>
+<circle cx="220.7" cy="305.2" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="211.7" y="309.2" fill="#191919" text-anchor="end" font-size="12" font-weight="400">16 bits</text>
+<circle cx="137.8" cy="143.3" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="146.8" y="147.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">4 bits</text>
+<circle cx="193.0" cy="207.8" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="202.0" y="211.8" fill="#191919" text-anchor="start" font-size="12" font-weight="400">8 bits</text>
+<circle cx="248.3" cy="275.1" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="257.3" y="279.1" fill="#191919" text-anchor="start" font-size="12" font-weight="400">12 bits</text>
+<circle cx="303.5" cy="342.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="312.5" y="346.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">16 bits</text>
+<circle cx="324.0" cy="374.5" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="333.0" y="378.5" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 16 bits</text>
+<circle cx="265.6" cy="323.3" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="274.6" y="327.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 13 bits</text>
 <circle cx="628.2" cy="296.5" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
 <text x="619.2" y="300.5" fill="#191919" text-anchor="end" font-size="12" font-weight="400">scalable Bloom</text>
 </svg>

@@ -37,7 +37,11 @@ impl Naive {
             let offset = reach.unwrap_or(0).saturating_sub(u * 64);
             assert_eq!(t.dir.occupied(u), occupied[u], "occupied {u}");
             assert_eq!(t.dir.ends(u), ends[u], "ends {u}");
-            assert_eq!(usize::from(t.dir.offset(u)), offset.min(255), "offset {u}");
+            assert_eq!(
+                usize::from(t.dir.offset(u)),
+                offset.min(SATURATED.into()),
+                "offset {u}"
+            );
             assert_eq!(
                 t.widen_offset(u, t.dir.offset(u)),
                 offset,

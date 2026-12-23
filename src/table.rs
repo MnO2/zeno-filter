@@ -4,7 +4,7 @@
 //! bit. A run starts at its canonical slot or right after the previous run,
 //! whichever is later, and there is no wraparound. Each unit stores how far runs
 //! from earlier units reach into it, so a lookup never starts more than one
-//! unit away unless that byte is saturated.
+//! unit away unless that offset is saturated.
 //!
 //! A slot is free exactly if all runs whose canonical slot does not exceed it
 //! end before it.
@@ -12,10 +12,7 @@
 use crate::codec::mask;
 use crate::error::Error;
 use crate::rank_select::select;
-use crate::storage::{Directory, UNIT};
-
-/// Offset byte meaning "255 or more, recompute".
-const SATURATED: u8 = u8::MAX;
+use crate::storage::{Directory, SATURATED, UNIT};
 
 /// Packed runs without any notion of geometry or digests.
 pub(crate) struct Table {
@@ -48,9 +45,9 @@ impl Table {
     }
 
     /// Slots of unit `u` onward claimed by runs of earlier units, given the
-    /// stored byte.
+    /// stored offset.
     #[inline]
-    fn widen_offset(&self, u: usize, stored: u8) -> usize {
+    fn widen_offset(&self, u: usize, stored: u16) -> usize {
         if stored == SATURATED {
             self.true_offset(u)
         } else {
@@ -208,8 +205,7 @@ impl Table {
             Some(_) => {}
         }
         for u in s / UNIT + 1..=free / UNIT {
-            let o = self.dir.offset(u);
-            self.dir.set_offset(u, o.saturating_add(1));
+            self.put_offset(u, usize::from(self.dir.offset(u)) + 1);
         }
         self.used += 1;
     }
@@ -229,7 +225,6 @@ impl Table {
             }
         }
         self.shift_left(at, last);
-        self.put_end(last, false);
         self.lower_offsets(s / UNIT + 1, last / UNIT);
         self.used -= 1;
     }
@@ -265,7 +260,7 @@ impl Table {
     #[inline]
     pub fn put_offset(&mut self, u: usize, reach: usize) {
         self.dir
-            .set_offset(u, reach.min(usize::from(SATURATED)) as u8);
+            .set_offset(u, reach.min(usize::from(SATURATED)) as u16);
     }
 
     #[inline]
@@ -302,7 +297,8 @@ impl Table {
         }
     }
 
-    /// Moves slots `at+1..=last` and their end bits down by one.
+    /// Moves slots `at+1..=last` and their end bits down by one. No run ends at
+    /// `last` afterwards.
     fn shift_left(&mut self, at: usize, last: usize) {
         for u in at / UNIT..=last / UNIT {
             let lo = if u == at / UNIT { at % UNIT } else { 0 };

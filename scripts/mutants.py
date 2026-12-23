@@ -47,7 +47,7 @@ FORWARD = '''
             }
             table.dir.set_occupied(u, occupied);
             table.dir.set_ends(u, ends);
-            table.dir.set_offset(u, reach.min(255) as u8);
+            table.put_offset(u, reach);
         }
         table.used = plan.used as u64;
         return;
@@ -62,6 +62,7 @@ MUTANTS = {
     "shortest-fingerprint": ("runs.rs", "it.find(|e| covers(e.code, fresh, w))",
                              "it.by_ref().filter(|e| covers(e.code, fresh, w)).last()"),
     "offset-truncation": ("table.rs", "if stored == SATURATED {", "if false && stored == SATURATED {"),
+    "offset-wraps": ("table.rs", "reach.min(usize::from(SATURATED)) as u16", "reach as u16"),
     "one-bit-less": ("codec.rs", "Split::Entry(child, make_code(code, m - 1, to))",
                      "Split::Entry(child, make_code(code, m, to))"),
     "early-width": ("geometry.rs", "            g.e += 1;\n",

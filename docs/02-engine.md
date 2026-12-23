@@ -18,7 +18,7 @@ period 結束時非空 payload 取 MSB d，放到新 quotient 2i+d，剩餘 bits
 
 ## 3　RSQF（storage.rs、table.rs、rank_select.rs、runs.rs）
 
-64 slots 一個基本 block。occupied:u64 對應 canonical，runends:u64 對應 physical，offset 記前面 runs 佔據本塊起點的延伸量。位元 j 以 LSB=0。先用 usize offset 作基準，再用 u8 以 255 作重新計算 sentinel，必須能非遞迴地找回長 displacement。每塊 64w 位的 payload 恰為 w 個 u64，可用安全 byte slice + from_le_bytes 避免未對齊讀。跨字讀寫保持兩側不變。若為了對齊使用額外空間須計入 stats，2.125 metadata bits/slot 只屬理想 17 bytes/64 slots。
+64 slots 一個基本 block。occupied:u64 對應 canonical，runends:u64 對應 physical，offset 記前面 runs 佔據本塊起點的延伸量。位元 j 以 LSB=0。先用 usize offset 作基準，再壓縮並以最大值作重新計算 sentinel，必須能非遞迴地找回長 displacement。原規格用 u8、255，現用 u16、65535，理由見 decisions.md D14。每塊 64w 位的 payload 恰為 w 個 u64，可用安全 byte slice + from_le_bytes 避免未對齊讀。跨字讀寫保持兩側不變。若為了對齊使用額外空間須計入 stats，每 64 slots 有 18 bytes metadata，即 2.25 bits/slot（論文的 u8 offset 為 17 bytes、2.125）。
 
 全域第 j 個 occupied 對應第 j 個 runend。run start=max(s,前一個實際 run end+1)，第一個 run 從 s 開始。快速定位用本塊 occupied inclusive rank、位移後的 runend select（從 0 算），超出當塊就扣 popcount 繼續。occupied=0 不代表 physical slot 空。插入尋找下一個可用 physical hole，payload、runend 依正確方向移位，occupied 只在建刪 run 改動。刪除左移直到 gap 或下一個未位移 run，不得移至 canonical 左邊。先以全重算驗證受影響 offset，再最佳化。禁止 circular wrap。尾部預留 ceil(10√N) 只作 heuristic，不足需可擴充，所有容量計算有界。
 

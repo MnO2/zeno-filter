@@ -3,8 +3,15 @@
 Apple M4 Pro (12 cores, 24 GB), macOS 27.0.1, Rust 1.97, 22 December 2026, source id
 `src-683adf2491aa`. Other programs were running: the load average was 11 to 16 on
 12 cores. The licence was added to `Cargo.toml` afterwards, which changes the source id but
-no code. The section on narrow slots was measured later the same day, as
-`499fff4b448f-src-2f09bc57720d` with a load average of 41 to 74.
+no code.
+
+On 23 December the stored offsets went from one byte to two, 18 instead of 17 bytes
+per 64 slots besides the slots themselves. All memory figures of this crate, the
+false-positive rates, the narrow slots and the skewed digests were measured again as
+`6db63dbc90b6-src-a7c611f0a9da`, with a load average of 13 to 38. **The other times are
+still those of one-byte offsets.** In a direct comparison at 2^20 slots, 8-bit and
+16-bit slots showed no difference in time. Neither did the section on removing old
+entries when it was repeated.
 
 **In short**
 
@@ -15,8 +22,9 @@ no code. The section on narrow slots was measured later the same day, as
 - More steps than two save memory, not time. They do **not** make pauses shorter.
 - If you know the final size, a table of that size is faster and far more precise. If
   you only insert and memory does not matter, a Bloom filter inserts faster.
-- Slots of 4 bits get slower with every doubling, because old entries spread out over
-  more and more positions. With 8 bits and more that did not show up to 2^23 slots.
+- With slots of 4 bits, inserts get slower with every doubling, because old entries
+  spread out over more and more positions. Lookups stay fast much longer. With 8 bits
+  and more neither showed up to 2^23 slots.
 - No key was missed in any completed run. The published C++ filter crashed in every
   run with eight steps per doubling.
 
@@ -62,17 +70,17 @@ Inserts only, 16-bit slots, starting from 2^8 slots. Time includes growth and ha
 
 | | ns per insert | longest step, ms | hit, ns | miss, ns | peak bits/key | final bits/key | false positives |
 |---|---|---|---|---|---|---|---|
-| zeno r=1 | 159 | 34 | 44 | 28 | 47.4 | 36.7 | 0.019 % |
-| zeno r=2 | 185 | 23 | 52 | 36 | 33.5 | 26.0 | 0.026 % |
-| zeno r=4 | 251 | 26 | 51 | 35 | 28.2 | 21.9 | 0.030 % |
-| zeno r=8 | 377 | 28 | 51 | 35 | 25.9 | 21.9 | 0.033 % |
-| copy r=1 | 210 | 61 | 45 | 27 | 71.1 | 36.7 | not measured |
+| zeno r=1 | 159 | 34 | 44 | 28 | 47.8 | 36.9 | 0.019 % |
+| zeno r=2 | 185 | 23 | 52 | 36 | 33.8 | 26.2 | 0.026 % |
+| zeno r=4 | 251 | 26 | 51 | 35 | 28.4 | 22.1 | 0.030 % |
+| zeno r=8 | 377 | 28 | 51 | 35 | 26.0 | 22.1 | 0.033 % |
+| copy r=1 | 210 | 61 | 45 | 27 | 71.6 | 36.9 | not measured |
 | official r=1 | 297 | 106 | 44 | 22 | 50.8 | 40.4 | 0.021 % |
 | official r=2 | 453 | 92 | 61 | 42 | 35.6 | 28.6 | 0.027 % |
 | official r=4 | 754 | 101 | 63 | 43 | 30.1 | 24.1 | 0.032 % |
 | official r=8 | crashed | | | | | | |
-| static, 16 bits | 61 | none | 42 | 26 | 36.7 | 36.7 | 0.0015 % |
-| static, 13 bits | not timed | | | | 30.6 | 30.6 | 0.012 % |
+| static, 16 bits | 61 | none | 42 | 26 | 36.9 | 36.9 | 0.0015 % |
+| static, 13 bits | not timed | | | | 30.9 | 30.9 | 0.012 % |
 | bloom | 34 | none | 46 | 139 | 68.4 | 68.4 | 0.036 % |
 
 Peak bits per key is the maximum over all growth steps that end with at least 2^14
@@ -110,7 +118,7 @@ the worst insert 90–135 ms, and 242 ms for the copying table.
 |---|---|---|
 | Total time, any workload | 1 | 0.51–0.66 of the time of r=4 for uniform, mixed, churn and repeat |
 | Shortest longest pause | 2 | 23 ms against 34, 26 and 28; the same order for uniform, mixed and churn |
-| Lowest peak memory | 8 | 25.9 bits per key |
+| Lowest peak memory | 8 | 26.0 bits per key |
 | A balance | 2 or 4 | see the steps below |
 
 - from 1 to 2: 17 % more time, 29 % less peak memory
@@ -121,8 +129,8 @@ With many repeated keys (*repeat*) the filter grows later and the longest pause 
 shortest for r=8, 14 ms against 17, 23 and 26. Where the final size falls between two
 steps probably decides that, not the step count itself.
 
-The load threshold moves peak memory as well. With r=4 it was 33.9, 29.9, 28.2 and
-26.7 bits per key at 75, 85, 90 and 95 %, without a clear effect on lookups.
+The load threshold moves peak memory as well. With r=4 it was 34.1, 30.1, 28.4 and
+26.9 bits per key at 75, 85, 90 and 95 %, without a clear effect on lookups.
 
 ## False positives and memory
 
@@ -131,10 +139,10 @@ The load threshold moves peak memory as well. With r=4 it was 33.9, 29.9, 28.2 a
 
 | Slot bits at the start | fixed: rate | fixed: bits/key | widening: rate | widening: bits/key |
 |---|---|---|---|---|
-| 4 | 57 % | 17.6 | 20 % | 17.5 |
-| 8 | 6.5 % | 14.6 | 1.4 % | 23.2 |
-| 12 | 0.42 % | 20.3 | 0.088 % | 28.9 |
-| 16 | 0.026 % | 26.0 | 0.0056 % | 34.6 |
+| 4 | 57 % | 18.0 | 20 % | 17.6 |
+| 8 | 6.5 % | 14.8 | 1.4 % | 23.4 |
+| 12 | 0.42 % | 20.5 | 0.088 % | 29.1 |
+| 16 | 0.026 % | 26.2 | 0.0056 % | 34.8 |
 
 ![False positives against memory](plots/rate-memory.svg)
 
@@ -153,11 +161,15 @@ cluster in slots, then CPU ns per insert and per miss.
 
 | Slots | 4 bits | 4 bits, widening | 8 bits | 12 bits | 16 bits |
 |---|---|---|---|---|---|
-| 2^16 | 2,538; 146, 37 | 2,208; 124, 34 | 801; 86, 29 | 750; 87, 29 | 750; 87, 29 |
-| 2^18 | 9,913; 249, 79 | 7,778; 197, 71 | 706; 90, 32 | 653; 91, 32 | 653; 93, 32 |
-| 2^20 | 40,073; 755, 705 | 31,046; 500, 720 | 1,530; 97, 34 | 961; 94, 34 | 973; 103, 34 |
-| 2^21 | 80,191; 1541, 1781 | – | 2,265; 105, 38 | 1,129; 95, 35 | 1,129; 103, 41 |
-| 2^23 | – | – | 7,049; 139, 78 | – | 1,428; 152, 77 |
+| 2^16 | 2,538; 145, 40 | 2,208; 125, 34 | 801; 89, 30 | 750; 88, 30 | 750; 91, 31 |
+| 2^18 | 9,913; 241, 43 | 7,778; 198, 40 | 706; 92, 34 | 653; 107, 32 | 653; 92, 34 |
+| 2^20 | 40,073; 551, 49 | 31,046; 407, 45 | 1,530; 99, 36 | 961; 96, 36 | 973; 99, 34 |
+| 2^21 | 80,191; 987, 50 | – | 2,265; 113, 41 | 1,129; 104, 44 | 1,129; 124, 41 |
+| 2^23 | 236,817; 3169, 78 | – | 7,049; 184, 68 | – | 1,428; 186, 86 |
+| 2^24 | 474,253; 6015, 129 | – | 16,206; 243, 87 | – | – |
+
+The entries for 4 bits at 2^23 slots and the whole last row come from a single run
+each, with seed 7, outside `bench.py`.
 
 An entry starts with one bit less than the slot has and loses one per doubling. Once
 all are gone, it needs a marker on every position it might belong to, and that
@@ -165,9 +177,13 @@ stretch of positions doubles each time. Inside it there are more slots than
 positions, so one cluster spans all of it and often runs into the next stretch. With
 4 bits this starts after three doublings, with 8 bits after seven, at 2^15 slots.
 
-- **Four bits** become unusable within a few more doublings. The three seeds differ by
-  up to a factor of two, but all show the same trend. Four steps per doubling behave
-  alike, with 2.7 µs per insert and 2.0 µs per miss at 3 million slots.
+- **Four bits** make every insert shift ever longer clusters, so its time roughly
+  doubles with each further doubling. The three seeds differ by up to a factor of two,
+  but all show the same trend. Four steps per doubling behave alike, with 1.7 µs per
+  insert at 3 million slots.
+- **Lookups** find their run from the stored offset and do not walk the cluster. That
+  works while a run starts less than 65,535 slots behind its own unit. With one-byte
+  offsets the limit was 255 slots, and a miss took 1.8 µs at 2^21 slots.
 - **Widening does not prevent it**, because the oldest entries keep the few bits they
   started with.
 - **Eight bits** follow the same path later: from 2^20 slots on, clusters grow by 1.5 to
@@ -213,8 +229,10 @@ more absent keys test positive. Afterwards both variants are identical.
   removal.
 - **Known final size.** A static table took 61 ns per insert against 159–377 ns, and with
   16-bit slots its false-positive rate was 13–22 times lower.
-- **Skewed digests.** Per insert 0.7 µs at 4,096 keys, 2.2 µs at 16,384 and 8.1 µs at
-  65,536; a removal took 21 µs there. Answers stay correct.
+- **Skewed digests.** Per insert 0.6 µs at 4,096 keys, 1.8 µs at 16,384 and 6.3 µs at
+  65,536; a removal took 9 µs there. Lookups took 30 to 80 ns up to 131,072 keys. At
+  262,144 the offsets no longer suffice, and a hit took 3.6 µs, a miss 6.1 µs (single
+  runs for the two larger sizes). Answers stay correct.
 - **Misses against the published filter with r=1.** 28 ns against 22 ns.
 
 ## Failed runs

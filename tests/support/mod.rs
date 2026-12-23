@@ -32,11 +32,15 @@ pub struct Lockstep {
 }
 
 impl Lockstep {
-    pub fn new(cfg: Config, q: u8, w: u8, r: u8, regime: Regime) -> Self {
+    /// `regime` replaces the one in `cfg`, which cannot be read back.
+    pub fn new(cfg: Config, regime: Regime) -> Self {
+        let filter = ZenoFilter::new(cfg.with_regime(regime)).unwrap();
+        let s = filter.stats();
+        let widen = regime == Regime::Widening;
         Self {
-            filter: ZenoFilter::new(cfg.with_regime(regime)).unwrap(),
             prefix: PrefixModel::default(),
-            runs: RunsModel::new(q, w, r, regime == Regime::Widening),
+            runs: RunsModel::new(s.q, s.slot_bits, s.growth_steps, widen),
+            filter,
             live: BTreeMap::new(),
             residue: false,
             refused: false,

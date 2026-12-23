@@ -10,7 +10,7 @@ use zeno_filter::{Config, Regime};
 #[test]
 fn every_path_once() {
     for (r, regime) in [(1, Regime::Widening), (2, Regime::Fixed)] {
-        let mut s = Lockstep::new(Config::new(6, 4, r), 6, 4, r, regime);
+        let mut s = Lockstep::new(Config::new(6, 4, r), regime);
         let mut rng = Rng(5);
         let mut live = Vec::new();
         for k in 0..70 {

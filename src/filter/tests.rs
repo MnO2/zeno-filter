@@ -2,7 +2,7 @@ use super::baseline::grow_out_of_place;
 use super::*;
 use crate::config::Regime;
 use crate::growth::PARTITIONS;
-use crate::internals::{remove_eagerly, runs as image};
+use crate::internals::{remembered_bits, remove_eagerly, runs as image};
 use crate::rng::Rng;
 use crate::storage::FAIL_AFTER;
 use std::collections::BTreeMap;
@@ -97,6 +97,7 @@ fn lazy_equals_eager() {
                 assert!(model.remove(h));
                 lazy.remove_known_hash(h).unwrap();
                 remove_eagerly(&mut eager, h).unwrap();
+                assert_eq!(remembered_bits(&lazy), remembered_bits(&eager));
                 if k % 8 == 0 {
                     lazy.validate().unwrap();
                     eager.validate().unwrap();
@@ -200,33 +201,26 @@ fn small_void_forests_exhaustively() {
     for (x, &a) in choices.iter().enumerate() {
         for (y, &b) in choices.iter().enumerate().skip(x) {
             for &c in choices.iter().skip(y) {
-                let mut f = new(Config::new(6, 4, 1));
-                let mut live = Vec::new();
-                for p in 0..5 {
-                    for (birth, spot) in [a, b, c] {
-                        if birth == p {
-                            // Digests differ only in bits 6..12.
-                            let h = spot << 52 | 1 << 40;
-                            f.insert_hash(h).unwrap();
-                            live.push(h);
+                // Built anew for every order: the filter has no Clone.
+                let build = || {
+                    let mut f = new(Config::new(6, 4, 1));
+                    let mut live = Vec::new();
+                    for p in 0..5 {
+                        for (birth, spot) in [a, b, c] {
+                            if birth == p {
+                                // Digests differ only in bits 6..12.
+                                let h = spot << 52 | 1 << 40;
+                                f.insert_hash(h).unwrap();
+                                live.push(h);
+                            }
                         }
+                        f.grow_one().unwrap();
                     }
-                    f.grow_one().unwrap();
-                }
-                let base = live.clone();
+                    (f, live)
+                };
                 for first in 0..3 {
                     for second in 0..2 {
-                        // Rebuild instead of cloning: the filter has no Clone.
-                        let mut g = new(Config::new(6, 4, 1));
-                        for p in 0..5 {
-                            for (birth, spot) in [a, b, c] {
-                                if birth == p {
-                                    g.insert_hash(spot << 52 | 1 << 40).unwrap();
-                                }
-                            }
-                            g.grow_one().unwrap();
-                        }
-                        let mut live = base.clone();
+                        let (mut g, mut live) = build();
                         for k in [first, second] {
                             g.remove_known_hash(live.remove(k)).unwrap();
                             g.validate().unwrap();

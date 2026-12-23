@@ -25,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
     let cfg = Config::new(q, w, r)
         .with_max_q(8 + shape / 15 % 5)
         .with_load_permille(permille);
-    let mut s = Lockstep::new(cfg, q, w, r, regime);
+    let mut s = Lockstep::new(cfg, regime);
     let mut live = Vec::new();
     for (k, op) in ops.chunks_exact(3).take(600).enumerate() {
         match op[0] % 8 {
