@@ -41,7 +41,7 @@
 | Fuzz | 兩個目標各 30 分鐘，`legal` 569,271 次、`hostile` 3,333,398 次，無失敗 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
 | Miri | `tests/small.rs` 通過 | `cargo +nightly miri test --test small` |
 | 突變 | 17 個全部被抓到，含規格要求的六個與 `forward-move`。以指名的失敗測試、當掉或用滿 120 秒 CPU 為準，逾時不算抓到 | `python3 scripts/mutants.py` |
-| CI | `.github/workflows/` 已寫，**從未執行過** | – |
+| CI | `.github/workflows/` 已寫，當時從未執行。首次結果見「首次 CI 與 Linux」 | – |
 | 基準 | E1–E5、E7 完成，跑完的組別零漏報。結果與圖表見 `docs/benchmarks.md`，原始資料在 `results/src-683adf2491aa/`（不進版本控制） | `python3 scripts/bench.py all`，約 8 分鐘 |
 
 這個階段靠測試找到並修正的問題：
@@ -145,10 +145,26 @@
 
 `docs/benchmarks.md` 其餘的計時仍是 1 byte offset 時量的，沒有重跑。直接對照時，8 與 16 位元槽看不出差別。
 
+## 首次 CI 與 Linux　2026-12-23
+
+專案推送到 <https://github.com/MnO2/zeno-filter>，`ci.yml` 首次執行。引擎沒有改動。以下是 `1d882d4` 的結果，見[執行紀錄](https://github.com/MnO2/zeno-filter/actions/runs/51440680018)；前一個 commit `6db63db` 的結果相同。
+
+| 工作 | 平台 | 結果 |
+|---|---|---|
+| `./scripts/check.sh candidate`、growth 基準、範例、`cargo package` | Ubuntu 24.04，x86-64 | 通過 |
+| 同上 | macOS 15，ARM64 | **寫下時仍在排隊，沒有結果** |
+| MSRV 1.85 的 `--all-features --lib --tests` | Ubuntu 24.04 | 通過 |
+| Miri，只跑 `tests/small.rs` | Ubuntu 24.04 | 通過 |
+| 突變，21 個 | Ubuntu 24.04 | 全部被抓到 |
+| `./scripts/reference.sh`，官方 C++ | Ubuntu 24.04 | 通過 |
+
+- growth 基準在 CI 只確認能跑完，數字沒有採用。`docs/benchmarks.md` 仍全部來自 Apple Silicon。
+- `Cargo.toml` 填上 `repository`。`publish = false` 保留，等決定發布再移除。
+
 ## 尚未驗證
 
-- **Linux、x86-64**　沒有實機。只做過 `cargo check --target x86_64-unknown-linux-gnu`。
-- **GitHub Actions**　工作流程只檢查過 YAML 語法。
+- **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。長歷史與 fuzz 也還沒在 Linux 上跑過。
+- **GitHub Actions 的 macOS 工作與 `nightly.yml`**　前者還在排隊，後者尚未執行。
 - **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
 - **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。
 - **硬體快取失誤計數**　macOS 需要額外權限，E4 只量時間與大小。
@@ -158,4 +174,4 @@
 
 ## 發布前需要決定
 
-- repository 網址。README 內的相對連結要靠它才能在 crates.io 上使用。
+- 是否發布到 crates.io。repository 網址已填，README 內的相對連結要靠它才能在 crates.io 上使用。

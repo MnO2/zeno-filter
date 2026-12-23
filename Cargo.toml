@@ -6,9 +6,10 @@ rust-version = "1.85"
 description = "Expandable approximate-membership filter that grows in place by fractional steps"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/MnO2/zeno-filter"
 keywords = ["filter", "quotient-filter", "membership", "probabilistic"]
 categories = ["data-structures", "algorithms"]
-# Publishing stays blocked until the repository address is known; the README links need it.
+# Not released yet. Remove this line when a release is decided.
 publish = false
 include = [
     "/src/**/*.rs",

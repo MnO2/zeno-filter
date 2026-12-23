@@ -100,7 +100,7 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 | Error safety | Every allocation made to fail in turn |
 | The tests notice mistakes | 21 deliberate errors, each caught |
 
-Verified on Apple Silicon with macOS and Rust 1.97; all tests also pass with the declared minimum version 1.85. **Not yet verified:** Linux and x86-64. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
+Verified on Apple Silicon with macOS and Rust 1.97; all tests also pass with the declared minimum version 1.85. The full check, Miri and the 21 deliberate errors also pass on x86-64 Linux (Ubuntu 24.04) in CI. **Not yet measured:** speed and memory on Linux; the numbers above come from Apple Silicon. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
 
 ## Development
 
