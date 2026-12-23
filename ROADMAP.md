@@ -14,7 +14,7 @@
 | [x] M5 | Lazy delete 與 cleanup | 寫清狀態表、placeholder、缺口、逆序 stack，與 eager 隨機差分，P5 完成。若卡住，明列仍為 eager，繼續能獨立推進的里程碑。 |
 | [x] M6 | Directory 與原地擴張 | 分開做 intermediate、period、widening。T08–09、P6，故障注入和 allocation 證據。不得靠全表複製過關。 |
 | [~] M7 | 品質與量測 | T11、P7、Lean/Rust 對應、CI、fuzz、mutation、E1–E5 和 E7 可用對照，圖表與重跑指令。E6/E8 依環境記未驗項目。**本機部分完成；CI 工作流程從未執行。** |
-| [~] M8 | 發行候選 | README 英/繁中、rustdoc、例子、限制、來源與授權、MSRV、changelog、cargo package --list 及解包驗證。不可自動發布。**本機部分完成；MSRV 1.85 未實測，repository 網址未定，未發布。** |
+| [~] M8 | 發行候選 | README 英/繁中、rustdoc、例子、限制、來源與授權、MSRV、changelog、cargo package --list 及解包驗證。不可自動發布。**本機部分完成；repository 網址未定，未發布。** |
 
 **發行阻擋**　任一合法歷史漏報、錯誤時破壞 filter、超界或無界成長、必要證明缺失、未驗證壓縮格式、實際成長仍配置全表、無法解釋的 benchmark 退步。若只能提供較小功能子集，標示實驗版，不能把未完成章節勾掉。C++ 診斷異常本身不阻擋 Rust，但相同合法 trace 在 Rust 必須通過。
 

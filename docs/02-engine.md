@@ -8,7 +8,7 @@ p 為完成的倍增期數，q=q₀+p，B=2^q，e∈[0,r)。w 是實體寬度，
 
 e+1<r 時只移 run，保留內容與 w。否則 e 歸零、q 加一、p 加一。Fixed 不變寬，Widening 用官方離散 w₀+2⌊log₂(p+1)⌋，只提高新插入的有效位數。事先檢查 q、w、digest 位數、索引、bytes，依序報 CapacityLimit、WidthLimit、HashBitsExhausted、LayoutOverflow。w 的增加不能杜撰任何舊 hash bits。
 
-## 2　語意與字碼（prefix.rs、codec.rs）
+## 2　語意與字碼（tests/support/prefix_model.rs、codec.rs）
 
 獨立參考模型在插入當下只記長 k=q+w−1 的 digest 前綴 token。實際儲存普通項是 quotient 隱含在 run、餘下 m=k−q>0 bits 存在槽內，從 MSB 依次為 w−m−1 個 1、一個 0、m 個 data bits。以有效長度比較 digest 接續 q 的高 m bits。fresh 的第一個 bit 是 0。例 w=5，0|1011，倍增後 quotient 末位加 1，槽成 10|011。若同時變寬到 7，則為 1110|011。m=1 時消耗最後一位轉 singleton。先辨認 marker 避免對全一資料算無效 shift。
 
@@ -16,7 +16,7 @@ period 結束時非空 payload 取 MSB d，放到新 quotient 2i+d，剩餘 bits
 
 每個 run 先按編碼值升序存普通項，後存 marker 語法。相同碼保留 multiplicity。早期每份一槽，正式版需壓縮 counter；對照 L4822–4962，測 remainder=0、非零、B/C、count=1/2/3/4 與進位。若自訂格式要提出自定界證明、容量界和位元成本，不能依賴獨立 hash map。decode 必受 run_end 限制，損壞回錯，禁止跨 run 讀。擴張拆分、delete 重編碼都要計實際槽位。
 
-## 3　RSQF（block.rs、rank_select.rs、runs.rs）
+## 3　RSQF（storage.rs、table.rs、rank_select.rs、runs.rs）
 
 64 slots 一個基本 block。occupied:u64 對應 canonical，runends:u64 對應 physical，offset 記前面 runs 佔據本塊起點的延伸量。位元 j 以 LSB=0。先用 usize offset 作基準，再用 u8 以 255 作重新計算 sentinel，必須能非遞迴地找回長 displacement。每塊 64w 位的 payload 恰為 w 個 u64，可用安全 byte slice + from_le_bytes 避免未對齊讀。跨字讀寫保持兩側不變。若為了對齊使用額外空間須計入 stats，2.125 metadata bits/slot 只屬理想 17 bytes/64 slots。
 

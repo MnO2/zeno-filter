@@ -574,6 +574,31 @@ mod tests {
         }
     }
 
+    /// Exhaustive over small counts: one less of anything never takes more room,
+    /// so settling deferred removals cannot run out of slots.
+    #[test]
+    fn every_smaller_mark_fits() {
+        for (w, top) in [(4, 36), (5, 40)] {
+            let n = top + 1;
+            let mut sizes = Vec::with_capacity(n * n * n * n);
+            for id in 0..n * n * n * n {
+                let digit = |step: usize| (id / step % n) as u64;
+                let m = Marks {
+                    singles: digit(1),
+                    ends: digit(n),
+                    inside: digit(n * n),
+                    drops: digit(n * n * n),
+                };
+                let size = m.encode(w).as_slice().len();
+                for step in [1, n, n * n, n * n * n] {
+                    let fits = digit(step) == 0 || sizes[id - step] <= size;
+                    assert!(fits, "w={w} {m:?}");
+                }
+                sizes.push(size);
+            }
+        }
+    }
+
     /// Exhaustive over short marker sections: decoding is total and bounded.
     #[test]
     fn arbitrary_marker_sections_never_panic() {

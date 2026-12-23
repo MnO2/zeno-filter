@@ -2,7 +2,7 @@
 
 單行程、記憶體內、可擴張的近似 membership multiset。適合用於查詢昂貴 backing store 前的負查詢過濾。僅當 insert 已成功且宿主發布順序正確時，negative 才能跳過底層查詢。positive 必須查精確資料。v1 接收均勻的完整 64-bit digest，位元序 MSB first。消費者負責同一組穩定的雜湊和 seed，切換必須由權威資料重建。不得丟入遞增 ID，除非在測試碰撞。無內建 key 儲存、payload、準確頻率、磁碟格式、WAL、收縮或並行擴張。
 
-Rust 2021、stable，MSRV 1.85 待驗，package 暫名 zeno-filter，lib zeno_filter，64-bit Linux/macOS。std、零 runtime dependencies、#![forbid(unsafe_code)]。App 以 RwLock 包住整次操作即可共享。核心不保留 raw keys 或完整 digest，不用 unsafe impl Send/Sync。VM 另列 Linux 實驗 crate，不能混入 portable 核心。
+Rust 2021、stable，MSRV 1.85，package 暫名 zeno-filter，lib zeno_filter，64-bit Linux/macOS。std、零 runtime dependencies、#![forbid(unsafe_code)]。App 以 RwLock 包住整次操作即可共享。核心不保留 raw keys 或完整 digest，不用 unsafe impl Send/Sync。VM 另列 Linux 實驗 crate，不能混入 portable 核心。
 
 ## 簽名（省略實作）
 ```rust

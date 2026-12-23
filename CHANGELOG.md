@@ -10,6 +10,6 @@ First version.
 - In-place growth in 1, 2, 3, 4 or 8 steps per doubling, with fixed or widening slots.
 - Deferred removal of entries that have run out of digest bits.
 - Licensed under MIT or Apache-2.0, at your option.
-- Minimum supported Rust version 1.85, not yet tested on that version.
+- Minimum supported Rust version 1.85.
 
 The feature `internals` exposes hooks for this crate's own benchmarks. It is exempt from semantic versioning.

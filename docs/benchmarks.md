@@ -3,7 +3,8 @@
 Apple M4 Pro (12 cores, 24 GB), macOS 27.0.1, Rust 1.97, 22 December 2026, source id
 `src-683adf2491aa`. Other programs were running: the load average was 11 to 16 on
 12 cores. The licence was added to `Cargo.toml` afterwards, which changes the source id but
-no code.
+no code. The section on narrow slots was measured later the same day, as
+`499fff4b448f-src-2f09bc57720d` with a load average of 41 to 74.
 
 **In short**
 
@@ -14,6 +15,8 @@ no code.
 - More steps than two save memory, not time. They do **not** make pauses shorter.
 - If you know the final size, a table of that size is faster and far more precise. If
   you only insert and memory does not matter, a Bloom filter inserts faster.
+- Slots of 4 bits get slower with every doubling, because old entries spread out over
+  more and more positions. With 8 bits and more that did not show up to 2^23 slots.
 - No key was missed in any completed run. The published C++ filter crashed in every
   run with eight steps per doubling.
 
@@ -21,7 +24,10 @@ no code.
 
 Every measurement is its own process of `benches/growth` (or `benches/official.cpp`
 for the published C++ filter). Keys are generated before the clock starts. A run
-counts only if no inserted key was missed; failed runs are listed below.
+counts only if no inserted key was missed; failed runs are listed below. At first the
+driver did not count misses in the runs behind the percentiles and only sampled them
+in the runs that log each step. Those 36 configurations of this crate and its
+baselines were repeated with a complete check, and none missed a key.
 
 | Name | What it is |
 |---|---|
@@ -139,6 +145,34 @@ That is why four bits need more memory than eight.
 Widening costs a little memory during a step because one block exists twice: 2.5 % at
 the peak, against 51–87 % for building a new table.
 
+## Narrow slots
+
+One step per doubling, starting from 2^8 slots, uniform digests, median of three
+seeds. Measured right before a growth step, when the table is fullest: longest
+cluster in slots, then CPU ns per insert and per miss.
+
+| Slots | 4 bits | 4 bits, widening | 8 bits | 12 bits | 16 bits |
+|---|---|---|---|---|---|
+| 2^16 | 2,538; 146, 37 | 2,208; 124, 34 | 801; 86, 29 | 750; 87, 29 | 750; 87, 29 |
+| 2^18 | 9,913; 249, 79 | 7,778; 197, 71 | 706; 90, 32 | 653; 91, 32 | 653; 93, 32 |
+| 2^20 | 40,073; 755, 705 | 31,046; 500, 720 | 1,530; 97, 34 | 961; 94, 34 | 973; 103, 34 |
+| 2^21 | 80,191; 1541, 1781 | – | 2,265; 105, 38 | 1,129; 95, 35 | 1,129; 103, 41 |
+| 2^23 | – | – | 7,049; 139, 78 | – | 1,428; 152, 77 |
+
+An entry starts with one bit less than the slot has and loses one per doubling. Once
+all are gone, it needs a marker on every position it might belong to, and that
+stretch of positions doubles each time. Inside it there are more slots than
+positions, so one cluster spans all of it and often runs into the next stretch. With
+4 bits this starts after three doublings, with 8 bits after seven, at 2^15 slots.
+
+- **Four bits** become unusable within a few more doublings. The three seeds differ by
+  up to a factor of two, but all show the same trend. Four steps per doubling behave
+  alike, with 2.7 µs per insert and 2.0 µs per miss at 3 million slots.
+- **Widening does not prevent it**, because the oldest entries keep the few bits they
+  started with.
+- **Eight bits** follow the same path later: from 2^20 slots on, clusters grow by 1.5 to
+  1.9 times per doubling, but the times are still those of 16-bit slots.
+
 ## Directory
 
 Block pointers and one random access, 16-bit slots.
@@ -212,7 +246,8 @@ python3 scripts/bench.py all
 ```
 
 writes `results/<source id>/<experiment>/` with every raw number, the machine
-description and a `reproduce.sh`. The source id is a hash of the Rust sources and
+description and a `reproduce.sh`, and ends with an error if a run of this crate failed
+or missed a key. The source id is the git commit and a hash of the Rust sources and
 benchmarks. Then
 
 ```bash

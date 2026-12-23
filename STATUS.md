@@ -40,9 +40,9 @@
 | 長歷史 | 1,000 × 10,000 次合法操作，與兩個模型同步，通過 | `cargo test --release --test soak -- --ignored` |
 | Fuzz | 兩個目標各 30 分鐘，`legal` 569,271 次、`hostile` 3,333,398 次，無失敗 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
 | Miri | `tests/small.rs` 通過 | `cargo +nightly miri test --test small` |
-| 突變 | 17 個全部被抓到，含規格要求的六個與 `forward-move` | `python3 scripts/mutants.py` |
+| 突變 | 17 個全部被抓到，含規格要求的六個與 `forward-move`。以指名的失敗測試、當掉或用滿 120 秒 CPU 為準，逾時不算抓到 | `python3 scripts/mutants.py` |
 | CI | `.github/workflows/` 已寫，**從未執行過** | – |
-| 基準 | E1–E5、E7 完成，跑完的組別零漏報。結果與圖表見 `docs/benchmarks.md`，原始資料在 `results/src-683adf2491aa/`（不進版本控制） | `python3 scripts/bench.py all`，約 7 分鐘 |
+| 基準 | E1–E5、E7 完成，跑完的組別零漏報。結果與圖表見 `docs/benchmarks.md`，原始資料在 `results/src-683adf2491aa/`（不進版本控制） | `python3 scripts/bench.py all`，約 8 分鐘 |
 
 這個階段靠測試找到並修正的問題：
 
@@ -63,10 +63,23 @@
 - 授權為 MIT OR Apache-2.0（2026-12-22 決定），全文在 `LICENSE-MIT`、`LICENSE-APACHE`，著作權人寫作「The zeno-filter authors」。
 - `Cargo.toml` 仍設 `publish = false`，等 repository 網址確定。
 
+## 檢視與修正　2026-12-22
+
+專案已納入本機 git，未設遠端。全面檢視後，`src/` 沒有找到正確性錯誤，演算法未改動。修正與補充：
+
+| 項目 | 內容 | 重跑 |
+|---|---|---|
+| 基準漏查漏報 | `steps` 的漏報只寫在 growth 紀錄、彙整時沒看，`latency` 完全沒查。現在每種量測都查全部的鍵，漏報時以狀態 3 結束，`bench.py` 跟著失敗。原有 36 組設定補驗，零漏報 | `python3 scripts/bench.py smoke` |
+| 突變誤判 | 300 秒逾時原本算抓到，機器忙時會掩蓋存活的突變。改以 CPU 時間限制無限迴圈，其他沒有結論的情況都算失敗 | `python3 scripts/mutants.py` |
+| 誤報率公式 | README 原式漏掉步數的影響，最多低估約 1.8 倍。新式與 84 個期末實測點相差在 7% 內（槽寬 8–16） | `python3 scripts/bench.py fpr` |
+| 窄槽位變慢 | 新增 `narrow` 基準。4 位元每次倍增叢集約加倍，2^21 槽時查無 1.8 µs；8 位元到 2^23 槽時間未變慢。取捨見 `docs/decisions.md` D12 | `python3 scripts/bench.py narrow`，約 1 分鐘 |
+| 變寬上限 | 起始槽寬 31–32、29–30、27–28 位元分別只能倍增 0、2、6 次，寫入文件並由 `widening_from_wide_slots_ends_growth_early` 釘住 | `cargo test --lib geometry` |
+| D3 的窮舉測試 | 文件稱有窮舉，實際只有抽樣。補上 `every_smaller_mark_fits` | `cargo test --lib codec` |
+| MSRV 1.85 | 全部測試、doctest 通過，基準與範例可建置。未在此版本跑 clippy | `cargo +1.85 test --all-features` |
+
 ## 尚未驗證
 
 - **Linux、x86-64**　沒有實機。只做過 `cargo check --target x86_64-unknown-linux-gnu`。
-- **MSRV 1.85**　未安裝該版本，只有 clippy 的 `incompatible_msrv` 檢查。
 - **GitHub Actions**　工作流程只檢查過 YAML 語法。
 - **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
 - **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。

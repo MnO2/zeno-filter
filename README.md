@@ -49,10 +49,10 @@ The filter is a plain in-memory value. To share it, wrap it in an `RwLock`. It k
 | Parameter | Meaning | Start with |
 |---|---|---|
 | `q` | starts with `2^q` slots, 6–40 | 8–12; it grows on its own |
-| `slot_bits` | width of a slot, 4–32 | from the table below |
+| `slot_bits` | width of a slot, 4–32 | from the table below; more than the doublings you expect |
 | `growth_steps` | steps per doubling: 1, 2, 3, 4, 8 | 2 or 4 |
 
-With `Regime::Fixed`, the default, entries lose one digest bit at each doubling. At a load `α` and after `p` doublings the false-positive rate is about `α · (p/2 + 1) · 2^-(slot_bits - 1)`. With `Regime::Widening`, slots get wider as the filter doubles: the rate rises more slowly, memory per key rises instead. Measured after inserting 2²⁰ keys into a filter that started with 2⁸ slots, two steps per doubling:
+With `Regime::Fixed`, the default, entries lose one digest bit at each doubling. After `p` doublings, with `r` growth steps each, the false-positive rate climbs to about `0.9 · 2^(1-1/r) · (p/2 + 1) · 2^-(slot_bits - 1)` just before the next doubling, where 0.9 is the default load threshold. More steps put more entries on each position before that doubling, which costs up to 1.8 times the rate of one step. Measured rates were within 7 % of this with 8 to 16 slot bits; with 4 bits it is far too high, because it ignores overlaps. With `Regime::Widening`, slots get wider as the filter doubles: the rate rises more slowly, memory per key rises instead. Measured after inserting 2²⁰ keys into a filter that started with 2⁸ slots, two steps per doubling:
 
 | `slot_bits` | fixed: rate | fixed: bits/key | widening: rate | widening: bits/key |
 |---|---|---|---|---|
@@ -84,10 +84,11 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 - **Growth is synchronous.** The insert that triggers it waits for the whole step, which takes time proportional to the table. There is no hard real-time bound.
 - **More steps mean more work.** Eight steps per doubling move each entry about 12 times, one step about twice.
 - **Skewed digests are slow.** All operations slow down in proportion to the longest cluster. With half of all digests in one sixteenth of the range, an insert took 0.7 µs at 4,096 keys and 8 µs at 65,536, a removal 21 µs.
+- **Very narrow slots get slow as the filter grows**, even with uniform digests. An entry starts with `slot_bits - 1` digest bits and loses one per doubling. After that it needs a marker on every position it might belong to, and the longest cluster roughly doubles with each further doubling. With 4-bit slots, starting from 2⁸, an insert took 0.15 µs and a miss 0.04 µs at 2¹⁶ slots, 1.5 µs and 1.8 µs at 2²¹. With 8-bit slots the clusters were five times as long as with 16 bits at 2²³ slots, but operations were not slower yet. Widening does not prevent this.
 - The false-positive rate is not constant. It depends on the number of doublings and assumes that digests do not depend on the filter's contents. It is no protection against someone who can choose keys and observe answers.
 - A digest can still test positive after its last copy was removed, until the next doubling settles the removal.
 - The table does not shrink.
-- `q + slot_bits - 1` cannot exceed 64, `q` cannot exceed 40. Beyond that, inserts report an error and change nothing.
+- `q + slot_bits - 1` cannot exceed 64, `q` cannot exceed 40, and slots cannot exceed 32 bits. Beyond that, inserts report an error and change nothing. `Regime::Widening` adds two bits at doublings 1, 3, 7, 15 and so on, so a filter that starts with 31 or 32 bits can never double, one with 29 or 30 only twice, one with 27 or 28 six times.
 - 64-bit targets only.
 
 ## What has been verified
@@ -99,7 +100,7 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 | Error safety | Every allocation made to fail in turn |
 | The tests notice mistakes | 17 deliberate errors, each caught |
 
-Verified on Apple Silicon with macOS and Rust 1.97. **Not yet verified:** Linux, x86-64, and the declared minimum Rust version 1.85, which has only been checked by a lint. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
+Verified on Apple Silicon with macOS and Rust 1.97; all tests also pass with the declared minimum version 1.85. **Not yet verified:** Linux and x86-64. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
 
 ## Development
 
