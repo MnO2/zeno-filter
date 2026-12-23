@@ -265,7 +265,9 @@ fn throughput(a: &Args) -> u64 {
 
 /// One line per growth step: sizes, heap peak, moved slots, the time of one
 /// insert since the step before, and optionally query times right before and
-/// after.
+/// after. If one insert needs several steps, the first line has the values from
+/// before and the last one those from after: in between, new markers can fill
+/// the table beyond its logical size, but no caller of insert gets to see that.
 fn steps(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 16), stream(a));
     let probes = a.number("probes", 0);
@@ -279,25 +281,25 @@ fn steps(a: &Args) -> u64 {
     for i in 0..n {
         if f.is_due() {
             let insert = per(cpu_ns() - started, (i - since) as usize);
-            let cluster = f.longest_cluster();
-            let mut before = [f64::NAN; 2];
+            let mut before = [insert, f.longest_cluster() as f64, f64::NAN, f64::NAN];
             let mut missed = 0;
             if probes > 0 {
                 present.clear();
                 present.extend((0..probes).map(|k| keys.present(mix(k ^ i) % i)));
                 let (_, p, hits) = probe(&*f, &present);
                 missed += probes - hits;
-                before = [p, probe(&*f, &absent).1];
+                before[2..].copy_from_slice(&[p, probe(&*f, &absent).1]);
             }
             grow_if_due(&mut *f, &mut |f, s| {
                 let after = f.info();
                 let mut then = [f64::NAN; 2];
-                if probes > 0 {
+                if probes > 0 && !f.is_due() {
                     let (_, p, hits) = probe(f, &present);
                     missed += probes - hits;
                     then = [p, probe(f, &absent).1];
                 }
                 let top = s.heap_before.max(s.heap_after);
+                let [insert, cluster, pos, neg] = std::mem::replace(&mut before, [f64::NAN; 4]);
                 let row = fields! {
                     inserted: i, len: after.len, period: after.period, epoch: after.epoch,
                     q: after.q, w: after.w, slots_before: s.before.slots, slots: after.slots,
@@ -306,7 +308,7 @@ fn steps(a: &Args) -> u64 {
                     heap_peak: s.heap_peak as i64 - base, peak_extra: s.heap_peak - top,
                     dir_bytes: after.dir_bytes, scratch_peak: after.scratch,
                     relocations: after.moved - s.before.moved, grow_ns: s.wall, grow_cpu: s.cpu,
-                    cluster_before: cluster, insert_cpu: insert, pos_before: before[0], neg_before: before[1], pos_after: then[0],
+                    cluster_before: cluster, insert_cpu: insert, pos_before: pos, neg_before: neg, pos_after: then[0],
                     neg_after: then[1], fn: missed,
                 };
                 record("growth", &row);

@@ -235,6 +235,11 @@ impl ZenoFilter {
     /// Answers do not change, except that digests which still tested positive
     /// after their removal may stop doing so when the step completes a doubling.
     ///
+    /// One step does not have to bring the load below the threshold. With narrow
+    /// slots and several steps per doubling, the step that completes a doubling
+    /// can add so many void markers that the table is fuller than before and
+    /// slow, until the next insert or call grows it further.
+    ///
     /// # Errors
     ///
     /// The geometry and all answers for live digests are unchanged. The limits

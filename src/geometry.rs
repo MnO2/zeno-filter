@@ -232,6 +232,31 @@ mod tests {
     }
 
     #[test]
+    fn widening_from_wide_slots_ends_growth_early() {
+        for (w, doublings) in [
+            (26, 14),
+            (27, 6),
+            (28, 6),
+            (29, 2),
+            (30, 2),
+            (31, 0),
+            (32, 0),
+        ] {
+            for r in [1, 4] {
+                let cfg = Config::new(8, w, r).with_regime(Regime::Widening);
+                let mut g = Geometry::new(&cfg);
+                let end = loop {
+                    match g.next() {
+                        Ok(next) => g = next,
+                        Err(e) => break e,
+                    }
+                };
+                assert_eq!((g.p, end), (doublings, Error::WidthLimit), "w={w} r={r}");
+            }
+        }
+    }
+
+    #[test]
     fn widening_schedule() {
         let cfg = Config::new(6, 4, 1).with_regime(Regime::Widening);
         let mut g = Geometry::new(&cfg);

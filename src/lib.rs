@@ -45,9 +45,16 @@
 //!
 //! Each doubling moves one remembered digest bit of every entry into its
 //! position, so the false-positive rate rises with the number of doublings.
-//! [`Regime::Widening`] gives newer entries more bits. An entry without bits left
-//! matches everything at its position and costs one marker in every position it
-//! covers, so narrow slots suit a small number of doublings.
+//! [`Regime::Widening`] gives newer entries more bits.
+//!
+//! An entry starts with `slot_bits - 1` bits. Once doublings have used them up, it
+//! matches everything at its position, and every further doubling doubles the
+//! number of adjacent positions it covers, at the cost of one marker in each.
+//! Such stretches hold more slots than positions. The longest cluster grows with
+//! them, and with it the time of every operation, even if the digests are
+//! perfectly distributed. Prefer `slot_bits` above the expected number of
+//! doublings. Widening does not help here, because the oldest entries keep the
+//! width they were born with.
 //!
 //! # Errors
 //!

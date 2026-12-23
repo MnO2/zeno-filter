@@ -171,7 +171,7 @@ def steps_summary(_, growths):
                      "hit before", "miss before", "hit after", "miss after"], out))
 
 def narrow_summary(_, growths):
-    late = [g for g in growths if g["status"] == 0 and int(g["slots_before"]) >= 1 << 14]
+    late = [g for g in growths if g["status"] == 0 and int(g["slots_before"]) >= 1 << 14 and g["insert_cpu"] != "NaN"]
     by = groups(late, "r", "w0", "regime", "slots_before")
     return ("\nRight before a growth step, when the table is fullest. CPU ns, median over seeds; inserts since the step before.\n\n"
             + table(["", "slots", "keys", "longest cluster", "insert", "hit", "miss"],
@@ -248,10 +248,9 @@ def cases(suite):
                                    (("zeno", 1), ("zeno", 2), ("zeno", 4), ("zeno", 8), ("copy", 1))]), latency_summary, False
         yield "skew", pairs([("throughput", dict(impl="zeno", r=4, n=n, workload="skew")) for n in (4096, 16384, 65536)]), throughput_summary, False
     if suite in ("narrow", "all"):
-        # Slots of 4 bits need seconds per 2^20 keys, that is the point here.
-        yield "narrow", [job("steps", seed=s, impl="zeno", r=r, w0=w, regime=g, n=n, probes=100000) for s in SEEDS for r, w, g, n in (
-            (1, 4, "fixed", m1), (4, 4, "fixed", m1), (1, 4, "widening", m4), (1, 8, "fixed", m4), (4, 8, "fixed", m4),
-            (1, 8, "widening", m4), (1, 12, "fixed", m4), (1, 16, "fixed", m4))], narrow_summary, False
+        yield "narrow", [job("steps", seed=s, impl="zeno", r=r, w0=w, regime=g, n=n, probes=20000) for s in SEEDS for r, w, g, n in (
+            (1, 4, "fixed", m1), (4, 4, "fixed", m1), (1, 4, "widening", m1), (1, 8, "fixed", 2 * m4), (4, 8, "fixed", m4),
+            (1, 8, "widening", m4), (1, 12, "fixed", m4), (1, 16, "fixed", 2 * m4))], narrow_summary, False
     if suite in ("large", "all"):
         yield "e7-large", pairs([("throughput", dict(impl=i, r=r, q0=12, n=1 << 24, workload="uniform")) for i, r in
                                  (("zeno", 1), ("zeno", 2), ("zeno", 4), ("zeno", 8), ("copy", 1), ("static", 1))]), throughput_summary, False

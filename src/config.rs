@@ -19,6 +19,11 @@ pub enum Regime {
     Fixed,
     /// Slot width is `w0 + 2 * floor(log2(p + 1))` after `p` doublings. Only
     /// digests inserted after a widening benefit from the extra bits.
+    ///
+    /// Slots cannot exceed 32 bits, and a doubling that would need more reports
+    /// [`Error::WidthLimit`](crate::Error::WidthLimit). A filter that starts with
+    /// 31 or 32 bits can therefore not double at all, one with 29 or 30 bits
+    /// only twice, and one with 27 or 28 bits six times.
     Widening,
 }
 
