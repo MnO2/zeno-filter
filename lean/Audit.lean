@@ -100,10 +100,14 @@ import Zeno
 #print axioms Zeno.sim_empty
 #print axioms Zeno.insert_refines
 #print axioms Zeno.remove_refines
+#print axioms Zeno.no_pending
 #print axioms Zeno.double_refines
+#print axioms Zeno.clean_refines
+#print axioms Zeno.remove_clean_refines
 #print axioms Zeno.live_query
 #print axioms Zeno.no_delete_grow_query_iff
 #print axioms Zeno.double_query_le
+#print axioms Zeno.clean_query_le
 #print axioms Zeno.step_refines
 #print axioms Zeno.run_trace_refines
 #print axioms Zeno.query_no_false_negatives

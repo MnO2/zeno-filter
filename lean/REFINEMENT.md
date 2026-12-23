@@ -22,7 +22,7 @@ cargo test --features internals --test lean_vectors
 - **以測試連接**：Rust 是否真的執行模型的步驟。同一份操作檔讓模型和 Rust 各跑一次，逐一比對查詢答案、刪除結果，以及每個佔用槽的位置與內容。這是有限的測試，不是證明。
 - **沒有**：Rust 原始碼的機器驗證、編譯器、配置器、FPR 統計、效能。不可寫成「Rust 已被形式化驗證」。
 
-主定理 `query_no_false_negatives`：從空 filter 出發的任何合法歷史（插入、刪除當時仍有效的 digest、中間步、倍增與變寬）之後，每個仍有效的 digest 查詢都為真。前提只有 `q+f ≤ n`、`f ≥ 1`，以及倍增後仍有足夠 digest 位元（Rust 在不足時回 `HashBitsExhausted`）。`trace_example` 給出滿足前提且用到 void 的具體歷史。
+主定理 `query_no_false_negatives`：從空 filter 出發的任何合法歷史（插入、刪除當時仍有效的 digest、中間步、不倍增的清理、倍增與變寬）之後，每個仍有效的 digest 查詢都為真。前提只有 `q+f ≤ n`、`f ≥ 1`，以及倍增後仍有足夠 digest 位元（Rust 在不足時回 `HashBitsExhausted`）。`trace_example` 給出滿足前提且用到 void 的具體歷史。
 
 ## 對照表
 
@@ -40,12 +40,14 @@ cargo test --features internals --test lean_vectors
 | P5 | `dyadic_laminar` `singleton_escape` `innermost_is_longest` `void_double_cover` | 標記計數即 void 區間；端點比穿過者短；倍增可就地完成 | `Marks::split` | `split_matches_the_interval_definition` |
 | P5 | `defer_live` `defer_consume` `singles_consume` | 延遲刪除的狀態轉換 | `Marks::{is_live,consume}` | `short_operation_strings_exhaustively` |
 | P5 | `scan_refines` `ends_after` `recount_refines` `cleanup_exact` | 兩趟清理恰好得到存活 void 的精確標記，合法歷史無未配對刪除 | `void::clean_up` | `lazy_equals_eager`、`small_void_forests_exhaustively` |
-| P5 | `eager_delete_refines` `settled_need` | 立即刪除與批次清理都不讓其他 digest 失去覆蓋 | `filter::baseline::remove_eagerly`（僅對照） | 同上 |
+| P5 | `eager_delete_refines` `settled_need` | 立即刪除與批次清理都不讓其他 digest 失去覆蓋 | `void::remove_shortest` | 同上 |
 | P6 | `plan_fits` `gather_refines` `unread_prefix_protected` `backward_cursor_decreases` `spread_refines` `migrate_once` | 在規劃的頂端之內，原地搬移不覆寫未讀資料，每個 run 恰好到位一次 | `growth::{plan,gather,spread}` | `in_place_equals_out_of_place` |
 | P6 | `stretch_preserves` `sacrifice_refines` | 改寫後的 run 列表就是新狀態的實體映像 | `commit` | 同上與共同向量 |
 | P6 | `error_preserves_live` | 變寬中途停在任何一塊，所有槽的內容不變 | `growth::prepare` | `every_allocation_can_fail` |
 | P6 | `image_wf` `physical_run` | 經 offset、rank/select 與解碼查到的 run，正是狀態中的 run | 整體布局 | 共同向量逐槽比對 |
 | P7 | `run_trace_refines` `query_no_false_negatives` `len_matches_live` `legal_step_succeeds` | 端到端 | `filter.rs` | `tests/contract.rs`、`tests/models.rs` |
+| P7 | `clean_refines` `clean_query_le` | 不倍增也能清理：每個有效 digest 仍有 token，此後沒有待清理的刪除，誤報只減不增 | `ZenoFilter::{make_room,stop_deferring}` | `churn_at_the_limit`、共同向量 `full-r1` `full-r2` |
+| P7 | `remove_clean_refines` | 沒有其他待清理刪除時，刪除後立刻清理仍正確，且不留待清理者 | `void::remove_shortest` | `removes_settle_at_once_when_full`、同上兩組向量 |
 | P7 | `no_delete_grow_query_iff` `double_query_le` | 無延遲刪除時擴張不改變任何答案；有則誤報只減不增 | `grow_one` | `growth_never_changes_answers` |
 
 規格 03 的 `lazy_preserves_cover` 由 `remove_refines` 與 `live_query` 共同給出，`cleanup_refines` 由 `cleanup_exact` 與 `settled_need` 給出，`erase_decode`、`append_decode` 等其餘名稱照用。
@@ -63,4 +65,5 @@ cargo test --features internals --test lean_vectors
 5. 槽以自然數位元運算定義；Rust 以 little-endian 位元組與 u64 讀寫。
 6. 模型的計數與變長整數沒有上限；Rust 以 `MAX_COUNT` 檢查。
 7. 各層定理以相同的定義銜接，但沒有「Rust 記憶體的每一步都對應模型一步」的單一定理。
-8. 非法刪除（`surplus`）與自動擴張的負載判斷不在模型內。
+8. 非法刪除（`surplus`）與負載判斷不在模型內，包括何時擴張、何時改為清理。模型只證明清理在任何時候都安全。
+9. 模型的「當場結清」是刪除後掃過全部 quotient 的 `clean`；Rust 的 `remove_shortest` 只找出最短的 void 並改它覆蓋的 run。兩者結果相同只有逐槽測試。

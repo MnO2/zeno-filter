@@ -7,15 +7,21 @@ use crate::filter::baseline;
 use crate::runs::Entries;
 use crate::{Error, ZenoFilter};
 
-/// Removes one occurrence of `h`; a void leaves every quotient it covers at once
-/// instead of deferring the work to the next doubling. A filter must use either
-/// this or [`ZenoFilter::remove_known_hash`] for all its removes.
+/// What an insert does when the filter is full and cannot grow: settles all
+/// deferred removes, and lets later ones do all their work at once until the
+/// next growth step.
+pub fn stop_deferring(filter: &mut ZenoFilter) {
+    filter.stop_deferring();
+}
+
+/// [`ZenoFilter::remove_known_hash`] without deferring any work.
 ///
 /// # Errors
 ///
 /// As [`ZenoFilter::remove_known_hash`].
 pub fn remove_eagerly(filter: &mut ZenoFilter, h: u64) -> Result<(), Error> {
-    baseline::remove_eagerly(filter, h)
+    filter.stop_deferring();
+    filter.remove_known_hash(h)
 }
 
 /// One growth step that builds a complete second table.

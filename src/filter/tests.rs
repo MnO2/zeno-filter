@@ -1,8 +1,8 @@
-use super::baseline::{grow_out_of_place, remove_eagerly};
+use super::baseline::grow_out_of_place;
 use super::*;
 use crate::config::Regime;
 use crate::growth::PARTITIONS;
-use crate::internals::runs as image;
+use crate::internals::{remove_eagerly, runs as image};
 use crate::rng::Rng;
 use crate::storage::FAIL_AFTER;
 use std::collections::BTreeMap;
@@ -119,6 +119,70 @@ fn lazy_equals_eager() {
     assert!(settled > 1000, "only {settled} deferred deletes exercised");
 }
 
+/// Once an insert found no way to grow, a delete leaves the very table that
+/// deferring and settling it would, and it never needs the pass over the whole
+/// table again. The next growth step goes back to deferring.
+#[test]
+fn removes_settle_at_once_when_full() {
+    for (w, r, regime) in [
+        (4, 1, Regime::Fixed),
+        (4, 2, Regime::Widening),
+        (5, 1, Regime::Fixed),
+    ] {
+        let cfg = Config::new(6, w, r)
+            .with_regime(regime)
+            .with_auto_grow(false);
+        let (mut a, mut b) = (new(cfg), new(cfg));
+        let mut rng = Rng(u64::from(w * r));
+        let mut live = Vec::new();
+        for _ in 0..5 * r {
+            while !a.is_loaded() {
+                let h = rng.next();
+                a.insert_hash(h).unwrap();
+                b.insert_hash(h).unwrap();
+                live.push(h);
+            }
+            a.grow_one().unwrap();
+            b.grow_one().unwrap();
+        }
+        // The oldest tenth are voids by now. Half of them go before the insert
+        // that cannot grow, half after it.
+        let old = live.len() / 10;
+        let mut victims = live[..old].to_vec();
+        for h in victims.split_off(old / 2) {
+            a.remove_known_hash(h).unwrap();
+            b.remove_known_hash(h).unwrap();
+        }
+        while !a.is_loaded() {
+            let h = rng.next();
+            a.insert_hash(h).unwrap();
+            b.insert_hash(h).unwrap();
+            live.push(h);
+        }
+        assert!(a.deferred > 0 && !a.settle_at_once);
+        a.insert_hash(1).unwrap();
+        assert_eq!(a.deferred, 0);
+        b.settle();
+        b.insert_hash(1).unwrap();
+        assert_eq!(image(&a), image(&b));
+        let mut deferred = 0;
+        for h in victims {
+            a.remove_known_hash(h).unwrap();
+            assert_eq!(a.deferred, 0);
+            b.remove_known_hash(h).unwrap();
+            deferred += b.deferred;
+            b.settle();
+            assert_eq!(image(&a), image(&b));
+            assert_eq!((a.marker_slots, a.surplus), (b.marker_slots, 0));
+        }
+        assert!(deferred > 20, "w={w} r={r}: {deferred}");
+        a.validate().unwrap();
+        assert!(live[old..].iter().all(|&h| a.may_contain_hash(h)));
+        a.grow_one().unwrap();
+        assert!(!a.settle_at_once);
+    }
+}
+
 /// Every order of deleting every multiset of voids over eight quotients.
 #[test]
 fn small_void_forests_exhaustively() {
@@ -207,10 +271,14 @@ fn short_operation_strings_exhaustively() {
                     live[op - 3] -= 1;
                     assert!(m.remove(DIGESTS[op - 3]));
                     f.remove_known_hash(DIGESTS[op - 3]).unwrap();
-                    residue = !f.is_empty();
+                    residue = !f.is_empty() && !f.settle_at_once;
+                }
+                6 => {
+                    f.grow_one().unwrap();
+                    residue = false;
                 }
                 _ => {
-                    f.grow_one().unwrap();
+                    f.stop_deferring();
                     residue = false;
                 }
             }
@@ -225,7 +293,7 @@ fn short_operation_strings_exhaustively() {
         }
         *count += 1;
         if ops.len() < depth {
-            for op in 0..7 {
+            for op in 0..8 {
                 ops.push(op);
                 go(ops, seed, depth, count);
                 ops.pop();
@@ -486,11 +554,12 @@ fn illegal_removes_stay_memory_safe() {
         let mut f = new(Config::new(6, 4, 1));
         for step in 0..600 {
             let h = rng.next() & (u64::MAX << 48);
-            match rng.below(20) {
+            match rng.below(21) {
                 0..=8 => f.insert_hash(h).unwrap(),
                 9..=18 => {
                     let _ = f.remove_known_hash(h);
                 }
+                19 => f.stop_deferring(),
                 _ if f.geo.q < 13 => f.grow_one().unwrap(),
                 _ => {}
             }

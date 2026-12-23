@@ -5,8 +5,9 @@
 //! ([`Marks`]); no list of intervals exists anywhere. The ends behave like nested
 //! parentheses, which is enough to recover every interval.
 //!
-//! A delete touches one run ([`Marks::consume`]). Just before a doubling,
-//! [`clean_up`] settles all outstanding deletes in two linear passes:
+//! A delete touches one run ([`Marks::consume`]). Just before a doubling, or when
+//! an insert needs room and the table cannot grow, [`clean_up`] settles all
+//! outstanding deletes in two linear passes:
 //!
 //! 1. Right to left, matching parentheses on a stack. A quotient tells how many
 //!    deletes happened there: its drop marks plus however far its inside count
@@ -18,8 +19,13 @@
 //! Open intervals are nested and have distinct lengths, so the stack never holds
 //! more than [`STACK`] entries. Neither pass ever raises a count, and shorter
 //! counts never need more slots, so cleaning up cannot fail.
+//!
+//! While the table cannot grow, [`remove_shortest`] deletes a void from all runs
+//! it covers instead. Apart from finding the void it visits only runs whose marks
+//! it lowers, so all such deletes together visit no run more often than voids
+//! covered it.
 
-use crate::codec::Marks;
+use crate::codec::{mask, Marks};
 use crate::geometry::Geometry;
 use crate::runs::Entries;
 use crate::table::{Place, Run, Table};
@@ -112,6 +118,46 @@ impl Editor<'_> {
         let slot = self.geo.slot_of(quotient) as usize;
         self.lower(slot, |m| m.ends = m.ends.saturating_sub(by));
     }
+}
+
+/// Deletes the shortest void of more than one quotient that covers `quotient`
+/// from all its runs. Requires exact marks and leaves them exact. Returns the
+/// change in marker slots, or `None` if there is no such void.
+pub(crate) fn remove_shortest(table: &mut Table, geo: &Geometry, quotient: u64) -> Option<i64> {
+    let marks_at = |i: u64| {
+        let slot = geo.slot_of(i) as usize;
+        let Place { start, end } = table.find(slot);
+        end.map_or_else(Marks::default, |end| {
+            read_marks(table, Run { slot, start, end }).1
+        })
+    };
+    let here = marks_at(quotient);
+    let mut longer = here.ends + here.inside;
+    // Blocks of 2^d quotients around it, until one is a void of its own.
+    let d = (1..=u32::from(geo.q)).find(|&d| {
+        // The end of the block that no larger aligned interval shares, so that
+        // everything longer passes through it.
+        let block = quotient >> d;
+        let probe = block << d | if block & 1 == 0 { mask(d) } else { 0 };
+        let through = marks_at(probe).inside;
+        let found = through < longer;
+        longer = through;
+        found
+    })?;
+    let first = quotient >> d << d;
+    let last = first | mask(d);
+    let mut ed = Editor {
+        table,
+        geo,
+        settled: Settled::default(),
+    };
+    ed.lower_ends(first, 1);
+    for i in first + 1..last {
+        let slot = geo.slot_of(i) as usize;
+        ed.lower(slot, |m| m.inside = m.inside.saturating_sub(1));
+    }
+    ed.lower_ends(last, 1);
+    Some(ed.settled.marker_slots)
 }
 
 /// Settles every deferred delete. Afterwards all marks are exact.

@@ -22,6 +22,8 @@ CASES = {
     "long-r4":     (6, 8, 4, "fixed",    8, 50, 1, 0.30),
     "reverse-r1":  (6, 4, 1, "widening", 5, 50, 5, 0.00),
     "wide-r8":     (6, 6, 8, "widening", 24, 10, 4, 0.30),
+    "full-r1":     (6, 4, 1, "fixed",    4, 50, 4, 0.20),
+    "full-r2":     (6, 4, 2, "widening", 8, 25, 5, 0.20),
 }
 
 def operations(name):
@@ -64,6 +66,25 @@ def operations(name):
                 yield f"Q {digest():016x}"
         yield "P"
         yield "G"
+    if name.startswith("full"):
+        # Defer some deletes, then settle as a filter does that cannot grow, and
+        # trade old digests for new ones. Growing goes back to deferring.
+        for _ in range(2):
+            for _ in range(12):
+                yield f"D {live.pop(rng.randrange(len(live) // 2)):016x}"
+            yield "P"
+            yield "S"
+            for edit in range(24):
+                if edit % 6 == 0:
+                    yield "P"
+                h = live.pop(rng.randrange(len(live) // 2))
+                yield f"D {h:016x}"
+                yield f"Q {h:016x}"
+                if edit % 2 == 0:
+                    live.append(digest())
+                    yield f"I {live[-1]:016x}"
+            yield "P"
+            yield "G"
     yield "P"
     for h in live:
         yield f"Q {h:016x}"

@@ -71,6 +71,11 @@ def remove (S : State) (h : Bits) : Option State :=
     | some e => some (done { r with entries := r.entries.erase e })
     | none => r.marks.consume.map fun m => done { r with marks := m.1 }
 
+/-- Settles every deferred delete, quotients unchanged. -/
+def clean (S : State) : State :=
+  let ms := (cleanUp ((leaves S.q []).map fun i => (i, (S.run i).marks))).1
+  { S with run := fun i => { S.run i with marks := lookup ms i } }
+
 /-- Completes a period: clean-up, then every run splits into two. -/
 def double (S : State) (f : Nat) : State :=
   let clean := (cleanUp ((leaves S.q []).map fun i => (i, (S.run i).marks))).1
@@ -699,17 +704,21 @@ theorem count_child (d : Bool) {p : Bits} (hp : p ≠ []) (es : List Bits) :
       · have : (b :: c :: t == d :: p) = false := by simp [e]
         simp [e, ih, this]
 
+/-- Every deferred delete finds a void to consume. -/
+theorem no_pending {n : Nat} {S : State} {L : List Bits} {V D : Count}
+    (s : Sim n S L V D) : pending V D S.q [] = 0 := by
+  have := need_levels (V := V) (V' := V) (g' := D)
+    (g := fun i => need V (demand V L) (n - S.q) i + D i) S.q []
+    (fun _ _ _ => rfl) (fun u _ => Nat.le_add_left _ _)
+  have c := s.covered
+  show need V D S.q [] = 0
+  omega
+
 /-- Tokens left after a doubling and what the new state knows about them. -/
 theorem double_refines {n : Nat} {S : State} {L : List Bits} {V D : Count}
     (s : Sim n S L V D) {f : Nat} (hf : 1 ≤ f) (room : S.q + 1 + f ≤ n) :
     Sim n (S.double f) L (settled V D S.q) (fun _ => 0) := by
-  have pend : pending V D S.q [] = 0 := by
-    have := need_levels (V := V) (V' := V) (g' := D)
-      (g := fun i => need V (demand V L) (n - S.q) i + D i) S.q []
-      (fun _ _ _ => rfl) (fun u _ => Nat.le_add_left _ _)
-    have c := s.covered
-    show need V D S.q [] = 0
-    omega
+  have pend := no_pending s
   have hiV : ∀ u, S.q ≤ u.length → settled V D S.q u = V u := by
     intro u hu; simp only [settled]; rw [ite_eq_right (by omega)]
   have clean : cleanUp ((leaves S.q []).map fun i => (i, (S.run i).marks)) =
@@ -777,6 +786,52 @@ theorem double_refines {n : Nat} {S : State} {L : List Bits} {V D : Count}
       ← need_compose] at lvl
     exact lvl
 
+/-- Settling without growing, as before an insert is refused: the same tokens are
+left as after a doubling, and nothing is deferred any more. -/
+theorem clean_refines {n : Nat} {S : State} {L : List Bits} {V D : Count}
+    (s : Sim n S L V D) : Sim n S.clean L (settled V D S.q) (fun _ => 0) := by
+  have hiV : ∀ u, S.q ≤ u.length → settled V D S.q u = V u := by
+    intro u hu; simp only [settled]; rw [ite_eq_right (by omega)]
+  have clean : cleanUp ((leaves S.q []).map fun i => (i, (S.run i).marks)) =
+      ((leaves S.q []).map fun i => (i, markAt (settled V D S.q) i), 0) := by
+    rw [← cleanup_exact V D S.q (no_pending s)]
+    congr 1
+    apply List.map_congr_left
+    intro i hi
+    obtain ⟨t, ht, rfl⟩ := mem_leaves.mp hi
+    rw [s.marks _ (by simpa using ht)]
+  refine ⟨s.len, s.digests, s.room, s.fresh, ?_, s.nonempty, s.sorted, ?_, ?_⟩
+  · intro i hi p hp
+    have hi : i.length = S.q := hi
+    rw [hiV _ (by simp; omega)]
+    exact s.entry i hi p hp
+  · intro i hi
+    have hi : i.length = S.q := hi
+    simp only [State.clean, clean]
+    rw [lookup_map _ _ (mem_leaves.mpr ⟨i, hi, by simp⟩), defer_zero]
+  · have c := s.covered
+    rw [← settled_need V D _ S.q S.q [] (by simp)] at c
+    have e : need (settled V D S.q) (need V (demand V L) (n - S.q)) S.q [] = 0 := by omega
+    have := need_levels (V := settled V D S.q) (V' := settled V D S.q)
+      (g' := fun i => need (settled V D S.q) (demand (settled V D S.q) L) (n - S.q) i + 0)
+      (g := need V (demand V L) (n - S.q)) S.q [] (fun _ _ _ => rfl) (by
+        intro u hu
+        simp only [List.length_nil, Nat.zero_add] at hu
+        refine need_levels _ u (fun x h1 _ => hiV x (by omega)) (fun x hx => ?_)
+        simp only [demand]; rw [hiV x (by omega)]; exact Nat.le_refl _)
+    show need (settled V D S.q) (fun i =>
+      need (settled V D S.q) (demand (settled V D S.q) L) (n - S.q) i + 0) S.q [] = 0
+    omega
+
+/-- Settling right after a delete, when nothing else was deferred, is a delete that
+does all its work at once. It leaves nothing to settle. -/
+theorem remove_clean_refines {n : Nat} {S : State} {L : List Bits} {V : Count}
+    (s : Sim n S L V (fun _ => 0)) {h : Bits} (mem : h ∈ L) :
+    ∃ S' V', (S.remove h).map State.clean = some S' ∧
+      Sim n S' (L.erase h) V' (fun _ => 0) := by
+  obtain ⟨S1, V1, D1, e, s1⟩ := remove_refines s mem
+  exact ⟨S1.clean, _, by simp [e], clean_refines s1⟩
+
 theorem settled_none (V : Count) (q : Nat) : settled V (fun _ => 0) q = V := by
   have z : ∀ (k : Nat) (v : Bits), need V (fun _ => 0) k v = 0 := by
     intro k; induction k with
@@ -832,14 +887,13 @@ theorem no_delete_grow_query_iff {n : Nat} {S : State} {L : List Bits} {V : Coun
   rw [settled_none] at s'
   rw [Bool.eq_iff_iff, query_exact_iff s' hh, query_exact_iff s hh]
 
-/-- With deferred deletes, answers can only turn negative. -/
-theorem double_query_le {n : Nat} {S : State} {L : List Bits} {V D : Count}
-    (s : Sim n S L V D) {f : Nat} (hf : 1 ≤ f) (room : S.q + 1 + f ≤ n)
-    {h : Bits} (hh : h.length = n) (pos : (S.double f).query h = true) :
-    S.query h = true := by
+/-- Any state that holds what settling leaves answers positive only where the state
+before did. -/
+theorem settled_query_le {n : Nat} {S S' : State} {L : List Bits} {V D : Count}
+    (s : Sim n S L V D) (s' : Sim n S' L (settled V D S.q) (fun _ => 0))
+    {h : Bits} (hh : h.length = n) (pos : S'.query h = true) : S.query h = true := by
   have hr := s.room
   have hiq := take_len hh (show S.q ≤ n by omega)
-  have s' := double_refines s hf room
   obtain ⟨m, h1, h2⟩ := (query_exact_iff s' hh).mp pos
   rw [query_iff s hh]
   by_cases e : S.q ≤ m
@@ -848,13 +902,7 @@ theorem double_query_le {n : Nat} {S : State} {L : List Bits} {V D : Count}
     have := settled_le V D S.q (h.take m)
     omega
   · right
-    have pend : pending V D S.q [] = 0 := by
-      have := need_levels (V := V) (V' := V) (g' := D)
-        (g := fun i => need V (demand V L) (n - S.q) i + D i) S.q []
-        (fun _ _ _ => rfl) (fun u _ => Nat.le_add_left _ _)
-      have c := s.covered
-      show need V D S.q [] = 0
-      omega
+    have pend := no_pending s
     have p := settled_path V D S.q [] (h.take S.q) (by simpa using hiq)
     rw [hiq, pend] at p
     have : 0 < pathSum (settled V D S.q) [] (h.take S.q) := by
@@ -879,6 +927,19 @@ theorem double_query_le {n : Nat} {S : State} {L : List Bits} {V D : Count}
     simp only [List.nil_append] at p
     omega
 
+/-- With deferred deletes, answers can only turn negative on a doubling. -/
+theorem double_query_le {n : Nat} {S : State} {L : List Bits} {V D : Count}
+    (s : Sim n S L V D) {f : Nat} (hf : 1 ≤ f) (room : S.q + 1 + f ≤ n)
+    {h : Bits} (hh : h.length = n) (pos : (S.double f).query h = true) :
+    S.query h = true :=
+  settled_query_le s (double_refines s hf room) hh pos
+
+/-- The same for settling alone. -/
+theorem clean_query_le {n : Nat} {S : State} {L : List Bits} {V D : Count}
+    (s : Sim n S L V D) {h : Bits} (hh : h.length = n) (pos : S.clean.query h = true) :
+    S.query h = true :=
+  settled_query_le s (clean_refines s) hh pos
+
 /-! ### Traces -/
 
 inductive Step
@@ -886,6 +947,8 @@ inductive Step
   | del (h : Bits)
   /-- Intermediate growth: only slot positions change. -/
   | stretch
+  /-- Settling deferred deletes, when growing is not possible. -/
+  | clean
   /-- End of a period; fresh entries remember `f` bits from now on. -/
   | double (f : Nat)
 
@@ -893,6 +956,7 @@ def State.step (S : State) : Step → Option State
   | .ins h => some (S.insert h)
   | .del h => S.remove h
   | .stretch => some S
+  | .clean => some S.clean
   | .double f => some (S.double f)
 
 def live (L : List Bits) : Step → List Bits
@@ -905,7 +969,7 @@ for fresh entries (`Error::HashBitsExhausted` otherwise). -/
 def Legal (n : Nat) (S : State) (L : List Bits) : Step → Prop
   | .ins h => h.length = n
   | .del h => h ∈ L
-  | .stretch => True
+  | .stretch | .clean => True
   | .double f => 1 ≤ f ∧ S.q + 1 + f ≤ n
 
 /-- A legal history from `(S, L)` to `(S', L')`. -/
@@ -921,6 +985,7 @@ theorem step_refines {n : Nat} {S : State} {L : List Bits} {V D : Count}
   | ins h => obtain ⟨V', s'⟩ := insert_refines s legal; exact ⟨_, V', D, rfl, s'⟩
   | del h => exact remove_refines s legal
   | stretch => exact ⟨S, V, D, rfl, s⟩
+  | clean => exact ⟨_, _, _, rfl, clean_refines s⟩
   | double f => exact ⟨_, _, _, rfl, double_refines s legal.1 legal.2⟩
 
 theorem run_trace_refines {n : Nat} {S S' : State} {L L' : List Bits} {V D : Count}

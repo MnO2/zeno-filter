@@ -86,7 +86,7 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 - **Skewed digests are slow.** All operations slow down in proportion to the longest cluster. With half of all digests in one sixteenth of the range, an insert took 0.7 µs at 4,096 keys and 8 µs at 65,536, a removal 21 µs.
 - **Very narrow slots get slow as the filter grows**, even with uniform digests. An entry starts with `slot_bits - 1` digest bits and loses one per doubling. After that it needs a marker on every position it might belong to, and the longest cluster roughly doubles with each further doubling. With 4-bit slots, starting from 2⁸, an insert took 0.15 µs and a miss 0.04 µs at 2¹⁶ slots, 1.5 µs and 1.8 µs at 2²¹. With 8-bit slots the clusters were five times as long as with 16 bits at 2²³ slots, but operations were not slower yet. Widening does not prevent this.
 - The false-positive rate is not constant. It depends on the number of doublings and assumes that digests do not depend on the filter's contents. It is no protection against someone who can choose keys and observe answers.
-- A digest can still test positive after its last copy was removed, until the next doubling settles the removal.
+- A digest can still test positive after its last copy was removed, until the next doubling settles the removal. If the filter cannot grow, the insert that needs room settles all removals in one pass over the table. From then on, removals settle at once, until the filter grows again.
 - The table does not shrink.
 - `q + slot_bits - 1` cannot exceed 64, `q` cannot exceed 40, and slots cannot exceed 32 bits. Beyond that, inserts report an error and change nothing. `Regime::Widening` adds two bits at doublings 1, 3, 7, 15 and so on, so a filter that starts with 31 or 32 bits can never double, one with 29 or 30 only twice, one with 27 or 28 six times.
 - 64-bit targets only.
@@ -98,7 +98,7 @@ More steps save memory. Beyond two they do not shorten the longest pause, becaus
 | No false negatives | Lean 4 proof about a model of the algorithm, including slot codes, void markers, delayed removes and in-place growth |
 | The code follows the model | Tests, not a proof: both run the same operations and every occupied slot is compared; two more independent models run in lockstep; exhaustive small cases; fuzzing |
 | Error safety | Every allocation made to fail in turn |
-| The tests notice mistakes | 17 deliberate errors, each caught |
+| The tests notice mistakes | 20 deliberate errors, each caught |
 
 Verified on Apple Silicon with macOS and Rust 1.97; all tests also pass with the declared minimum version 1.85. **Not yet verified:** Linux and x86-64. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
 

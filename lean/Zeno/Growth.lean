@@ -443,11 +443,6 @@ theorem stretch_preserves {n n' w : Nat} (hw : 2 ≤ w) (S : State) (hn : 2 ^ S.
 
 /-! ### Doubling as a rewrite of runs -/
 
-/-- Marks settled, quotients unchanged. -/
-def State.clean (S : State) : State :=
-  let ms := (cleanUp ((leaves S.q []).map fun i => (i, (S.run i).marks))).1
-  { S with run := fun i => { S.run i with marks := lookup ms i } }
-
 /-- Child `d` of a run whose quotient has parity `o`. -/
 def childRun (o : Bool) (r : Run) (d : Bool) : Run :=
   { entries := r.entries.filterMap (childEntry d)

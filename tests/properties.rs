@@ -89,8 +89,9 @@ fn clear_leaves_an_empty_filter_of_the_same_geometry() {
 /// removing is usable again, any number of times.
 #[test]
 fn refused_inserts_change_nothing() {
-    for r in [1, 4] {
-        let mut f = ZenoFilter::new(Config::new(6, 5, r).with_max_q(8)).unwrap();
+    // The second kind of table is mostly voids by the time it is full.
+    for (w, r, max_q) in [(5, 1, 8), (5, 4, 8), (4, 1, 11), (4, 2, 10)] {
+        let mut f = ZenoFilter::new(Config::new(6, w, r).with_max_q(max_q)).unwrap();
         let mut rng = Rng(u64::from(r));
         let mut live = Vec::new();
         for _ in 0..40 {
@@ -105,6 +106,7 @@ fn refused_inserts_change_nothing() {
                 }
             };
             let before = f.stats();
+            assert!(before.used_slots * 1000 >= before.slots * 900);
             for _ in 0..3 {
                 assert_eq!(f.insert_hash(refused), Err(Error::CapacityLimit));
                 assert_eq!(f.grow_one(), Err(Error::CapacityLimit));
@@ -113,7 +115,8 @@ fn refused_inserts_change_nothing() {
             f.validate().unwrap();
             assert!(live.iter().all(|&h| f.may_contain_hash(h)));
             for _ in 0..1 + rng.below(live.len() as u64) {
-                f.remove_known_hash(live.pop().unwrap()).unwrap();
+                let h = live.swap_remove(rng.index(live.len()));
+                f.remove_known_hash(h).unwrap();
             }
             assert_eq!(f.len(), live.len() as u64);
         }

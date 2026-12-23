@@ -9,7 +9,7 @@ use prefix_model::PrefixModel;
 pub use rng::Rng;
 use runs_model::RunsModel;
 use std::collections::BTreeMap;
-use zeno_filter::{Config, Regime, ZenoFilter};
+use zeno_filter::{Config, Error, Regime, ZenoFilter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -26,6 +26,8 @@ pub struct Lockstep {
     pub live: BTreeMap<u64, u64>,
     /// Lazily deleted voids may still answer positive.
     pub residue: bool,
+    /// An insert was refused and no growth followed, so removes leave nothing.
+    refused: bool,
     grown: u64,
 }
 
@@ -37,6 +39,7 @@ impl Lockstep {
             runs: RunsModel::new(q, w, r, regime == Regime::Widening),
             live: BTreeMap::new(),
             residue: false,
+            refused: false,
             grown: 0,
         }
     }
@@ -45,8 +48,21 @@ impl Lockstep {
     pub fn step(&mut self, op: Op) -> bool {
         match op {
             Op::Insert(h) => {
-                if self.filter.insert_hash(h).is_err() {
+                if let Err(e) = self.filter.insert_hash(h) {
+                    assert!(
+                        matches!(
+                            e,
+                            Error::Full
+                                | Error::CapacityLimit
+                                | Error::WidthLimit
+                                | Error::HashBitsExhausted
+                        ),
+                        "{e:?}"
+                    );
                     self.sync();
+                    // The room of removed digests was reclaimed before giving up.
+                    self.residue = false;
+                    self.refused = true;
                     return false;
                 }
                 self.sync();
@@ -67,7 +83,7 @@ impl Lockstep {
                     .remove_known_hash(h)
                     .expect("legal delete refused");
                 assert!(self.prefix.remove(h) && self.runs.remove(h));
-                self.residue = !self.filter.is_empty();
+                self.residue = !self.filter.is_empty() && (self.residue || !self.refused);
                 self.sync();
             }
             Op::Grow => {
@@ -89,6 +105,7 @@ impl Lockstep {
         while self.grown < s.growths {
             self.runs.grow();
             self.grown += 1;
+            self.refused = false;
             if self.runs.e == 0 {
                 self.residue = false;
             }

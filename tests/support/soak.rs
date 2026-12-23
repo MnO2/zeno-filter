@@ -13,6 +13,7 @@ pub struct Case {
     pub r: u8,
     pub regime: Regime,
     pub permille: u16,
+    pub max_q: u8,
     pub ops: Vec<Op>,
 }
 
@@ -26,7 +27,7 @@ thread_local! {
 pub fn replay(case: &Case) {
     let cfg = Config::new(case.q, case.w, case.r)
         .with_load_permille(case.permille)
-        .with_max_q(14);
+        .with_max_q(case.max_q);
     let mut s = Lockstep::new(cfg, case.q, case.w, case.r, case.regime);
     for (k, &op) in case.ops.iter().enumerate() {
         let stats = s.filter.stats();
@@ -51,26 +52,45 @@ pub fn replay(case: &Case) {
 }
 
 /// A history of `edits` operations whose size swings between a handful and a
-/// thousand digests.
+/// thousand digests, or around the capacity of a filter with a low size limit.
 pub fn random_case(seed: u64, edits: usize) -> Case {
     let mut rng = Rng(seed);
-    let q = 6 + rng.below(3) as u8;
+    // Every other history has a filter that can only double a few times. About
+    // half of those get full at 10000 edits, most of them with voids inside.
+    let limited = rng.below(2) == 0;
+    let (q, max_q) = if limited {
+        (6, 9 + rng.below(2) as u8)
+    } else {
+        (6 + rng.below(3) as u8, 14)
+    };
     let r = [1, 2, 3, 4, 8][rng.index(5)];
-    let w = [4, 4, 5, 6, 8, 12][rng.index(6)];
+    // Three or four doublings make voids at these widths only.
+    let widths = if limited {
+        [4, 4, 4, 4, 5, 6]
+    } else {
+        [4, 4, 5, 6, 8, 12]
+    };
+    let w = widths[rng.index(6)];
     let regime = [Regime::Fixed, Regime::Widening][rng.index(2)];
     let permille = [600, 750, 900, 950][rng.index(4)];
     let (shape, order) = (rng.below(4), rng.below(3));
     let hot: Vec<u64> = (0..12).map(|_| rng.next()).collect();
     let mut live: Vec<u64> = Vec::new();
     let mut ops = Vec::with_capacity(edits);
-    let mut target = 256;
+    let mut target = if limited { 2 << max_q } else { 256 };
+    let rising = if limited { 15 } else { 30 };
     while ops.len() < edits {
         if rng.below(edits as u64 / 8 + 1) == 0 {
-            target = 4 << rng.below(9);
+            target = if limited {
+                (2 << max_q) >> rng.below(4)
+            } else {
+                4 << rng.below(9)
+            };
         }
         if rng.below(edits as u64 / 6 + 1) == 0 {
             ops.push(Op::Grow);
-        } else if rng.below(100) < if live.len() > target { 70 } else { 30 } && !live.is_empty() {
+        } else if rng.below(100) < if live.len() > target { 70 } else { rising } && !live.is_empty()
+        {
             let at = match order {
                 0 => live.len() - 1,
                 1 => 0,
@@ -96,6 +116,7 @@ pub fn random_case(seed: u64, edits: usize) -> Case {
         r,
         regime,
         permille,
+        max_q,
         ops,
     }
 }

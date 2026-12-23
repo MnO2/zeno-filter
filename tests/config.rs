@@ -114,6 +114,41 @@ fn limits_leave_the_filter_usable() {
     assert!(wide.may_contain_hash(7) && bits.may_contain_hash(7));
 }
 
+/// Old entries leave voids, whose slots only come back once their removal is
+/// settled. No doubling does that here, so the refused insert has to.
+#[test]
+fn room_made_by_removing_voids_is_usable() {
+    for (auto_grow, refusal) in [(true, Error::CapacityLimit), (false, Error::Full)] {
+        let cfg = Config::new(6, 4, 1).with_max_q(12);
+        let mut f = ZenoFilter::new(cfg.with_auto_grow(auto_grow)).unwrap();
+        let digest = |i: u64| (i + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut n = 0;
+        loop {
+            match f.insert_hash(digest(n)) {
+                Ok(()) => n += 1,
+                Err(e) if f.stats().q == 12 => {
+                    assert_eq!(e, refusal);
+                    break;
+                }
+                Err(e) => {
+                    assert_eq!(e, Error::Full);
+                    f.grow_one().unwrap();
+                }
+            }
+        }
+        let (first, full) = (100, f.stats());
+        assert!(full.marker_slots > 0);
+        for i in 0..first {
+            f.remove_known_hash(digest(i)).unwrap();
+        }
+        assert_eq!(f.insert_hash(digest(n)), Ok(()));
+        assert!(f.stats().used_slots < full.used_slots);
+        assert_eq!((f.stats().q, f.stats().growths), (12, full.growths));
+        f.validate().unwrap();
+        assert!((first..=n).all(|i| f.may_contain_hash(digest(i))));
+    }
+}
+
 #[test]
 fn empty_filter_behaviour() {
     let mut f = ZenoFilter::new(Config::new(6, 8, 2)).unwrap();

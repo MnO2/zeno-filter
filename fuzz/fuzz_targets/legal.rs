@@ -23,7 +23,7 @@ fuzz_target!(|data: &[u8]| {
     let regime = [Regime::Fixed, Regime::Widening][usize::from(slots / 6 % 2)];
     let permille = [600, 750, 900, 950][usize::from(slots / 12 % 4)];
     let cfg = Config::new(q, w, r)
-        .with_max_q(12)
+        .with_max_q(8 + shape / 15 % 5)
         .with_load_permille(permille);
     let mut s = Lockstep::new(cfg, q, w, r, regime);
     let mut live = Vec::new();

@@ -35,6 +35,8 @@ structure Machine where
   state : State
   /-- Edits since the runs were last tabulated. -/
   age : Nat := 0
+  /-- Deletes settle at once, from `S` to the next growth step. -/
+  atOnce : Bool := false
 
 def slotsFor (q r e : Nat) : Nat :=
   ((scheduleRows.find? fun x => x.1 == q && x.2.1 == r && x.2.2.1 == e).map (·.2.2.2)).getD 0
@@ -45,12 +47,12 @@ def new (q w r : Nat) (widening : Bool) : Machine :=
 
 def grow (m : Machine) : Machine :=
   if m.e + 1 < m.r then
-    { m with e := m.e + 1, n := slotsFor m.state.q m.r (m.e + 1) }
+    { m with e := m.e + 1, n := slotsFor m.state.q m.r (m.e + 1), atOnce := false }
   else
     let p := m.p + 1
     let w := if m.widening then m.w0 + 2 * (p + 1).log2 else m.w0
     { m with e := 0, p, w, n := slotsFor (m.state.q + 1) m.r 0,
-             state := (m.state.double (w - 1)).memo, age := 0 }
+             state := (m.state.double (w - 1)).memo, age := 0, atOnce := false }
 
 /-- Every run as `canonical first: slots`, preceded by the geometry. -/
 def dump (m : Machine) : List String :=
@@ -68,14 +70,19 @@ def update (m : Machine) (s : State) : Machine :=
   if m.age < 32 then { m with state := s, age := m.age + 1 }
   else { m with state := s.memo, age := 0 }
 
+/-- Settles the deferred deletes of `s`. -/
+def settle (m : Machine) (s : State) : Machine :=
+  { m with state := s.clean.memo, age := 0 }
+
 def step (m : Machine) (line : String) : Machine × List String :=
   match line.splitOn " " with
   | ["I", h] => (m.update (m.state.insert (digest h)), [])
   | ["D", h] => match m.state.remove (digest h) with
-    | some s => (m.update s, ["D 1"])
+    | some s => (if m.atOnce then m.settle s else m.update s, ["D 1"])
     | none => (m, ["D 0"])
   | ["Q", h] => (m, [s!"Q {if m.state.query (digest h) then 1 else 0}"])
   | ["G"] => (m.grow, [])
+  | ["S"] => ({ m.settle m.state with atOnce := true }, [])
   | ["P"] => (m, m.dump)
   | _ => (m, [s!"? {line}"])
 end Machine

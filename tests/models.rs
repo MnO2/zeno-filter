@@ -1,5 +1,6 @@
 //! Differential tests of the filter against two independent models.
 mod support;
+use std::collections::VecDeque;
 use support::{Lockstep, Op, Rng};
 use zeno_filter::{Config, Regime};
 
@@ -81,6 +82,64 @@ fn random_edits() {
                 s.check();
                 assert!(s.filter.is_empty());
             }
+        }
+    }
+}
+
+/// A full filter that cannot double keeps trading old digests for new ones, and
+/// from the first refused insert on its answers are exact.
+#[test]
+fn churn_at_the_limit() {
+    for (q, w, r, regime, max_q) in [
+        (6, 4, 1, Regime::Fixed, 11),
+        (6, 4, 2, Regime::Widening, 11),
+        (7, 5, 3, Regime::Fixed, 11),
+        (6, 6, 1, Regime::Fixed, 13),
+    ] {
+        for auto_grow in [true, false] {
+            let cfg = Config::new(q, w, r)
+                .with_max_q(max_q)
+                .with_auto_grow(auto_grow);
+            let mut s = Lockstep::new(cfg, q, w, r, regime);
+            let mut rng = Rng(u64::from(w) << 8 | u64::from(r));
+            let mut live = VecDeque::new();
+            // Fill it up, oldest digests first in line for removal.
+            loop {
+                let h = rng.next();
+                if s.step(Op::Insert(h)) {
+                    live.push_back(h);
+                } else if s.filter.stats().q == max_q {
+                    break;
+                } else {
+                    assert!(!auto_grow && s.step(Op::Grow));
+                }
+            }
+            let mut accepted = 0;
+            for round in 0..12 {
+                for _ in 0..1 + rng.below(80) {
+                    let h = live.pop_front().unwrap();
+                    assert!(s.step(Op::Delete(h)));
+                    s.probe(h);
+                }
+                loop {
+                    let h = rng.next();
+                    if !s.step(Op::Insert(h)) {
+                        break;
+                    }
+                    live.push_back(h);
+                    accepted += 1;
+                }
+                let now = s.filter.stats();
+                assert!(now.used_slots * 1000 >= now.slots * 900, "{now:?}");
+                for _ in 0..200 {
+                    s.probe(rng.next());
+                }
+                if round % 4 == 0 {
+                    s.check();
+                }
+            }
+            assert!(accepted > 100, "w={w} r={r}: {accepted} inserts accepted");
+            s.check();
         }
     }
 }

@@ -85,6 +85,26 @@
 - 刪除沒人用的 `Settled::consumed`、`RunsModel::{uncompressed_slots, heap_bytes}`、`PrefixModel::clear`。
 - 核對：11 組設定在整理前後的槽位、標記與搬移量相同，插入、查詢、刪除的 CPU 時間沒有可見差異。長歷史以新種子重跑 1,000 組，通過。
 
+## 不能擴張時刪除騰不出空間　2026-12-22　已修正
+
+- **問題**：延遲刪除只在倍增前清理。到達 `max_q` 或關閉自動擴張後，刪掉的 void 永遠佔著槽，插入一直回 `CapacityLimit` 或 `Full`。w=4、`max_q`=12 的滿表刪掉 200 筆後，一筆也插不進去。答案沒有錯，沒有漏報。
+- **修正**：插入無法擴張時先清理，仍在門檻以上才回錯。之後的刪除當場結清，直到下次擴張。理由、替代方案與量測見 `docs/decisions.md` D13。公開簽名不變。
+- **先前為何沒抓到**：相關測試只倍增兩次，還沒有 void；`Lockstep` 把任何插入錯誤都當成正常拒絕。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 重現 bug 的測試 | `room_made_by_removing_voids_is_usable`、`churn_at_the_limit` 在舊引擎失敗，現在通過 | `cargo test --release --test config --test models` |
+| 對照測試 | `removes_settle_at_once_when_full` 逐槽比對；窮舉操作字串與非法刪除測試加入清理操作 | `cargo test --release --lib filter` |
+| 更嚴的 `Lockstep` | 只接受容量類的拒絕，被拒後的答案須與模型完全相同 | 同第一列 |
+| 證明 | 新增 `clean_refines`、`remove_clean_refines`、`clean_query_le` 等，主定理的歷史現在包含不倍增的清理。只涵蓋模型 | `python3 scripts/audit.py` |
+| 共同向量 | 增為 8 組、6095 個操作，原有 6 組未變 | `python3 scripts/lean_vectors.py`，再跑 `cargo test --features internals --test lean_vectors` |
+| 突變 | 新增 3 個，20 個全部被抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 原本的產生器幾乎不會塞滿表格。改寫後，種子 1–100 的歷史有 22 組被拒，其中 16 組當時有 void。200 × 10,000 次操作通過；拿掉修正則失敗 | `ZENO_SOAK_CASES=200 cargo test --release --test soak -- --ignored` |
+| Fuzz | `legal` 也改用較小的 `max_q`。兩個目標各 75 秒，80,844 與 155,798 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri | `tests/small.rs` 通過，但這段歷史太小，不會塞滿表格 | `cargo +nightly miri test --test small` |
+
+`docs/benchmarks.md` 的數字是修正前的引擎量的，沒有重跑。從程式碼看，一般情況下插入路徑不變，刪除 void 時多一次布林判斷。
+
 ## 尚未驗證
 
 - **Linux、x86-64**　沒有實機。只做過 `cargo check --target x86_64-unknown-linux-gnu`。

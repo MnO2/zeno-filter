@@ -37,6 +37,7 @@ fn replay(name: &str) {
             }
             "Q" => writeln!(out, "Q {}", u8::from(f.may_contain_hash(digest()))).unwrap(),
             "G" => f.grow_one().unwrap(),
+            "S" => internals::stop_deferring(&mut f),
             "P" => {
                 f.validate().unwrap();
                 let s = f.stats();
@@ -72,4 +73,6 @@ vectors! {
     long_r4 "long-r4",
     reverse_r1 "reverse-r1",
     wide_r8 "wide-r8",
+    full_r1 "full-r1",
+    full_r2 "full-r2",
 }

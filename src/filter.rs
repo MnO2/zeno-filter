@@ -26,8 +26,12 @@ pub struct ZenoFilter {
     /// Successful inserts minus successful removes.
     len: u64,
     marker_slots: u64,
-    /// Deletes of voids that the next doubling settles.
+    /// Deletes of voids still to be settled.
     deferred: u64,
+    /// Settle deletes of voids as they come. On from the insert that found no way
+    /// to grow until the next growth step, so that a full filter does not go
+    /// through the whole table again for every delete that frees no slot.
+    settle_at_once: bool,
     /// Tokens kept although `len` no longer counts them. Only an illegal remove
     /// can cause any; dropping them instead could lose a live digest.
     surplus: u64,
@@ -96,6 +100,7 @@ impl ZenoFilter {
             len: 0,
             marker_slots: 0,
             deferred: 0,
+            settle_at_once: false,
             surplus: 0,
             growths: 0,
             moved: 0,
@@ -106,7 +111,9 @@ impl ZenoFilter {
     /// Adds one occurrence of `h`.
     ///
     /// Always adds, also when `h` or a colliding digest is already present. If
-    /// the load threshold is reached, the filter first grows until it is not.
+    /// the load threshold is reached, the filter first grows until it is not. If
+    /// it cannot grow, it reclaims what removed digests still occupy, which may
+    /// take a pass over the table, and reports an error only if that is not enough.
     ///
     /// # Errors
     ///
@@ -114,11 +121,8 @@ impl ZenoFilter {
     /// disabled; otherwise the limit or allocation failure that stopped it.
     /// Growth steps completed before the failure are kept.
     pub fn insert_hash(&mut self, h: u64) -> Result<(), Error> {
-        while self.is_loaded() {
-            if !self.cfg.auto_grow {
-                return Err(Error::Full);
-            }
-            self.grow_one()?;
+        if self.is_loaded() {
+            self.make_room()?;
         }
         if self.len >= MAX_COUNT {
             return Err(Error::CountOverflow);
@@ -155,6 +159,33 @@ impl ZenoFilter {
         Ok(())
     }
 
+    /// Gets the load below the threshold, by growing if possible.
+    #[cold]
+    fn make_room(&mut self) -> Result<(), Error> {
+        while self.is_loaded() {
+            let grown = if self.cfg.auto_grow {
+                self.grow_one()
+            } else {
+                Err(Error::Full)
+            };
+            if let Err(e) = grown {
+                // Voids that no doubling is going to settle may hold the room.
+                self.stop_deferring();
+                if self.is_loaded() {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles all deletes so far, and later ones at once until the next growth
+    /// step.
+    pub(crate) fn stop_deferring(&mut self) {
+        self.settle();
+        self.settle_at_once = true;
+    }
+
     /// Whether `h` may be present.
     ///
     /// `false` is definitive: as long as every remove followed the contract, no
@@ -179,23 +210,17 @@ impl ZenoFilter {
     /// positive may take away the entry of another digest, after which the filter
     /// can no longer promise the absence of false negatives.
     ///
+    /// `h` may still test positive afterwards, because part of the work can be left
+    /// to the next doubling. Once an insert has found the filter unable to grow,
+    /// removes leave nothing behind until the next growth step, but take longer.
+    ///
     /// # Errors
     ///
     /// The filter is unchanged. [`Error::NoMatch`] if nothing stored covers
     /// `h`, [`Error::Allocation`] if recording the removal needed more slots.
     pub fn remove_known_hash(&mut self, h: u64) -> Result<(), Error> {
-        self.remove_with(h, Self::remove_void)
-    }
-
-    /// Removes one occurrence of `h`, leaving it to `remove_void` if only a void
-    /// can cover it. That gets the run and its marker section.
-    #[inline]
-    fn remove_with(
-        &mut self,
-        h: u64,
-        remove_void: impl FnOnce(&mut Self, Run, usize, Marks) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
+        let quotient = self.geo.quotient(h);
+        let slot = self.geo.slot_of(quotient) as usize;
         let place = self.table.find(slot);
         let Some(end) = place.end.filter(|_| self.len > 0) else {
             return Err(Error::NoMatch);
@@ -208,7 +233,13 @@ impl ZenoFilter {
                 self.table
                     .splice(slot, place, e.at, e.len, buf.as_slice())?;
             }
-            Hit::Marks(at, marks) => remove_void(self, Run { slot, start, end }, at, marks)?,
+            // Singles cover one run only and are never deferred.
+            Hit::Marks(_, marks) if self.settle_at_once && marks.singles == 0 => {
+                debug_assert!(self.deferred == 0);
+                let change = void::remove_shortest(&mut self.table, &self.geo, quotient);
+                self.add_marker_slots(change.ok_or(Error::NoMatch)?);
+            }
+            Hit::Marks(at, marks) => self.remove_void(Run { slot, start, end }, at, marks)?,
         }
         self.len -= 1;
         if self.len == 0 && self.table.used > 0 {
@@ -219,7 +250,7 @@ impl ZenoFilter {
     }
 
     /// Takes one void off the marks of `run`, which start at `at`. If it covers
-    /// other runs as well, they follow at the next doubling.
+    /// other runs as well, they follow when deletes are settled.
     fn remove_void(&mut self, run: Run, at: usize, mut marks: Marks) -> Result<(), Error> {
         let deferred = marks.consume().ok_or(Error::NoMatch)?;
         let change = void::write_marks(&mut self.table, run, at, marks)?;
@@ -280,6 +311,7 @@ impl ZenoFilter {
 
     fn finish_growth(&mut self, new: Geometry, plan: &growth::Plan) {
         self.geo = new;
+        self.settle_at_once = false;
         self.marker_slots = plan.marker_slots as u64;
         self.growths += 1;
         self.moved = self.moved.saturating_add(plan.used as u64);
