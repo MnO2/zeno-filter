@@ -1,0 +1,7 @@
+name = "zeno_model"
+defaultTargets = ["Zeno", "zeno_model"]
+[[lean_lib]]
+name = "Zeno"
+[[lean_exe]]
+name = "zeno_model"
+root = "Main"

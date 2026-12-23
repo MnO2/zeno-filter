@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" width="720" height="440" role="img" aria-label="Peak memory against the longest pause" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
+<rect width="720" height="440" fill="#ffffff"/>
+<text x="64.0" y="26.0" fill="#191919" text-anchor="start" font-size="16" font-weight="600">Peak memory against the longest pause</text>
+<text x="64.0" y="45.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">By growth steps per doubling. Longest step up to 2^24 keys, CPU time; peak memory up to 2^20 keys</text>
+<line x1="64" x2="692" y1="384.0" y2="384.0" stroke="#e6e6e6"/>
+<text x="56.0" y="388.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">0</text>
+<line x1="64" x2="692" y1="314.0" y2="314.0" stroke="#e6e6e6"/>
+<text x="56.0" y="318.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">20</text>
+<line x1="64" x2="692" y1="244.0" y2="244.0" stroke="#e6e6e6"/>
+<text x="56.0" y="248.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">40</text>
+<line x1="64" x2="692" y1="174.0" y2="174.0" stroke="#e6e6e6"/>
+<text x="56.0" y="178.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">60</text>
+<line x1="64" x2="692" y1="104.0" y2="104.0" stroke="#e6e6e6"/>
+<text x="56.0" y="108.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">80</text>
+<text x="64.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">0</text>
+<text x="168.7" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">200</text>
+<text x="273.3" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">400</text>
+<text x="378.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">600</text>
+<text x="482.7" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">800</text>
+<text x="587.3" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">1000</text>
+<text x="692.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">1200</text>
+<text x="692.0" y="428.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">longest growth step, ms</text>
+<text x="64.0" y="94.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">peak bits per key</text>
+<circle cx="69" cy="62" r="5" fill="#257de0"/>
+<text x="79.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">in place</text>
+<circle cx="151.8" cy="62" r="5" fill="#f47230"/>
+<text x="161.8" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">build a new table</text>
+<circle cx="569.9" cy="135.1" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="578.9" y="139.1" fill="#191919" text-anchor="start" font-size="12" font-weight="400">1 step</text>
+<circle cx="345.3" cy="217.9" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="354.3" y="221.9" fill="#191919" text-anchor="start" font-size="12" font-weight="400">1 step</text>
+<circle cx="252.7" cy="266.6" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="261.7" y="270.6" fill="#191919" text-anchor="start" font-size="12" font-weight="400">2 steps</text>
+<circle cx="277.9" cy="285.3" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="268.9" y="289.3" fill="#191919" text-anchor="end" font-size="12" font-weight="400">4 steps</text>
+<circle cx="293.6" cy="293.5" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="302.6" y="297.5" fill="#191919" text-anchor="start" font-size="12" font-weight="400">8 steps</text>
+</svg>

@@ -1,0 +1,56 @@
+[package]
+name = "zeno-filter"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Expandable approximate-membership filter that grows in place by fractional steps"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+keywords = ["filter", "quotient-filter", "membership", "probabilistic"]
+categories = ["data-structures", "algorithms"]
+# Publishing stays blocked until the repository address is known; the README links need it.
+publish = false
+include = [
+    "/src/**/*.rs",
+    "/tests/**/*.rs",
+    "/benches/growth/*.rs",
+    "/lean/vectors/*",
+    "/examples/*.rs",
+    "/harness/*.rs",
+    "/harness/upstream-hashes.txt",
+    "/harness/schedule.csv",
+    "/harness/golden.csv",
+    "/README*.md",
+    "/CHANGELOG.md",
+    "/NOTICE.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+]
+
+[lib]
+name = "zeno_filter"
+
+[[bench]]
+name = "growth"
+path = "benches/growth/main.rs"
+harness = false
+required-features = ["internals"]
+
+[features]
+# Unstable hooks for this crate's own benchmarks. Not covered by semver.
+internals = []
+
+[dependencies]
+
+[lints.clippy]
+incompatible_msrv = "deny"
+
+[profile.release]
+debug = 1
+
+# Optimised, but with overflow checks and debug assertions still on.
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 1

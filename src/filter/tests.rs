@@ -1,0 +1,594 @@
+use super::*;
+use crate::config::Regime;
+use crate::growth::PARTITIONS;
+use crate::storage::FAIL_AFTER;
+use std::collections::BTreeMap;
+
+#[path = "../../tests/support/prefix_model.rs"]
+#[allow(dead_code)]
+mod prefix_model;
+use prefix_model::PrefixModel;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 8) as usize % n
+    }
+}
+
+/// The complete logical and physical state: every run with its position.
+fn image(f: &ZenoFilter) -> Vec<(usize, usize, Vec<u64>)> {
+    let t = f.table();
+    t.runs()
+        .map(|r| {
+            (
+                r.slot,
+                r.start,
+                (r.start..=r.end).map(|p| t.get(p)).collect(),
+            )
+        })
+        .collect()
+}
+
+fn new(cfg: Config) -> ZenoFilter {
+    ZenoFilter::new(cfg).unwrap()
+}
+
+/// In-place growth must produce exactly the table that a fresh copy would.
+#[test]
+fn in_place_equals_out_of_place() {
+    for (q, w, r, regime) in [
+        (6, 4, 1, Regime::Fixed),
+        (6, 4, 2, Regime::Widening),
+        (7, 5, 4, Regime::Fixed),
+        (8, 9, 3, Regime::Widening),
+        (6, 16, 8, Regime::Fixed),
+    ] {
+        let cfg = Config::new(q, w, r)
+            .with_regime(regime)
+            .with_auto_grow(false);
+        let (mut a, mut b) = (new(cfg), new(cfg));
+        let mut rng = Rng(u64::from(w) << 8 | u64::from(r));
+        let mut live = Vec::new();
+        for step in 0..9 * u32::from(r) {
+            // Refill to the threshold, with duplicates and skew, then thin out.
+            while !a.is_loaded() {
+                let h = match rng.below(5) {
+                    0 => rng.next() >> 60 << 50,
+                    1 => live.get(3).copied().unwrap_or(7),
+                    _ => rng.next(),
+                };
+                a.insert_hash(h).unwrap();
+                b.insert_hash(h).unwrap();
+                live.push(h);
+            }
+            for _ in 0..live.len() / 3 {
+                let h = live.swap_remove(rng.below(live.len()));
+                a.remove_known_hash(h).unwrap();
+                b.remove_known_hash(h).unwrap();
+            }
+            a.grow_one().unwrap();
+            b.grow_out_of_place().unwrap();
+            assert_eq!(image(&a), image(&b), "step {step}");
+            a.validate().unwrap();
+            b.validate().unwrap();
+        }
+        assert!(a.stats().marker_slots > 0 || w > 8);
+        assert!(live.iter().all(|&h| a.may_contain_hash(h)));
+    }
+}
+
+/// Deferred and eager deletes agree bit for bit after every doubling, and the
+/// deferred table never misses anything in between.
+#[test]
+fn lazy_equals_eager() {
+    let mut settled = 0;
+    for seed in 0..60 {
+        let r = [1, 2][seed as usize % 2];
+        let regime = [Regime::Fixed, Regime::Widening][seed as usize / 2 % 2];
+        let cfg = Config::new(6, 4, r)
+            .with_regime(regime)
+            .with_auto_grow(false);
+        let (mut lazy, mut eager) = (new(cfg), new(cfg));
+        eager.eager_deletes = true;
+        let mut model = PrefixModel::default();
+        let mut rng = Rng(seed);
+        let mut live = Vec::new();
+        for step in 0..6 * u32::from(r) {
+            let doublings = step / u32::from(r);
+            let target = if doublings < 3 { 45 } else { 6 };
+            for _ in 0..target / u32::from(r) {
+                if eager.is_loaded() || lazy.is_loaded() {
+                    break;
+                }
+                let mut h = rng.next();
+                if rng.below(3) == 0 {
+                    h &= u64::MAX << 60;
+                }
+                model.insert(h, lazy.geo.q + lazy.geo.w - 1);
+                lazy.insert_hash(h).unwrap();
+                eager.insert_hash(h).unwrap();
+                live.push(h);
+            }
+            // Old digests have become voids by the third doubling.
+            let deletes = if doublings < 3 { 2 } else { live.len() / 3 };
+            for k in 0..deletes {
+                let h = live.swap_remove(rng.below(live.len()));
+                assert!(model.remove(h));
+                lazy.remove_known_hash(h).unwrap();
+                eager.remove_known_hash(h).unwrap();
+                if k % 8 == 0 {
+                    lazy.validate().unwrap();
+                    eager.validate().unwrap();
+                }
+                for h in (0..16).map(|_| rng.next()).chain(live.iter().copied()) {
+                    let want = model.contains(h);
+                    assert_eq!(eager.may_contain_hash(h), want);
+                    assert!(lazy.may_contain_hash(h) || !want);
+                }
+            }
+            settled += lazy.deferred();
+            lazy.grow_one().unwrap();
+            eager.grow_one().unwrap();
+            if lazy.geo.e == 0 {
+                assert_eq!(image(&lazy), image(&eager), "seed {seed}");
+                assert_eq!(lazy.surplus, 0);
+            }
+        }
+    }
+    assert!(settled > 1000, "only {settled} deferred deletes exercised");
+}
+
+/// Every order of deleting every multiset of voids over eight quotients.
+#[test]
+fn small_void_forests_exhaustively() {
+    // At w = 4 an entry becomes a void in the third doubling and then covers
+    // twice as many quotients after each further one.
+    let births = [0u8, 1, 2]; // doublings before the insert
+    let spots = [0u64, 1, 2, 3, 5, 7]; // eighths of the top 1/8 quotient range
+    let mut choices = Vec::new();
+    for b in births {
+        for s in spots {
+            choices.push((b, s));
+        }
+    }
+    let mut cases = 0u32;
+    for (x, &a) in choices.iter().enumerate() {
+        for (y, &b) in choices.iter().enumerate().skip(x) {
+            for &c in choices.iter().skip(y) {
+                let mut f = new(Config::new(6, 4, 1));
+                let mut live = Vec::new();
+                for p in 0..5 {
+                    for (birth, spot) in [a, b, c] {
+                        if birth == p {
+                            // Digests differ only in bits 6..12.
+                            let h = spot << 52 | 1 << 40;
+                            f.insert_hash(h).unwrap();
+                            live.push(h);
+                        }
+                    }
+                    f.grow_one().unwrap();
+                }
+                let base = live.clone();
+                for first in 0..3 {
+                    for second in 0..2 {
+                        // Rebuild instead of cloning: the filter has no Clone.
+                        let mut g = new(Config::new(6, 4, 1));
+                        for p in 0..5 {
+                            for (birth, spot) in [a, b, c] {
+                                if birth == p {
+                                    g.insert_hash(spot << 52 | 1 << 40).unwrap();
+                                }
+                            }
+                            g.grow_one().unwrap();
+                        }
+                        let mut live = base.clone();
+                        for k in [first, second] {
+                            g.remove_known_hash(live.remove(k)).unwrap();
+                            g.validate().unwrap();
+                            assert!(live.iter().all(|&h| g.may_contain_hash(h)));
+                        }
+                        g.grow_one().unwrap();
+                        g.validate().unwrap();
+                        assert!(g.may_contain_hash(live[0]));
+                        assert_eq!((g.deferred, g.surplus), (0, 0));
+                        g.remove_known_hash(live[0]).unwrap();
+                        assert!(g.is_empty() && g.table.used == 0);
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 6 * 18 * 19 * 20 / 6);
+}
+
+/// All legal operation strings up to length five over a few related digests,
+/// from fresh tables and from tables that already hold voids.
+#[test]
+fn short_operation_strings_exhaustively() {
+    const DIGESTS: [u64; 3] = [0, 1 << 54, 1 << 52]; // share 6, 9 and 11 bits
+    fn go(ops: &mut Vec<usize>, seed: &[usize], depth: usize, count: &mut u32) {
+        let mut f = ZenoFilter::new(Config::new(6, 4, 1)).unwrap();
+        let mut m = PrefixModel::default();
+        let mut live = [0u32; 3];
+        let mut residue = false;
+        for &op in seed.iter().chain(ops.iter()) {
+            match op {
+                0..=2 => {
+                    m.insert(DIGESTS[op], f.geo.q + f.geo.w - 1);
+                    f.insert_hash(DIGESTS[op]).unwrap();
+                    live[op] += 1;
+                }
+                3..=5 => {
+                    if live[op - 3] == 0 {
+                        return; // illegal: covered by its own test
+                    }
+                    live[op - 3] -= 1;
+                    assert!(m.remove(DIGESTS[op - 3]));
+                    f.remove_known_hash(DIGESTS[op - 3]).unwrap();
+                    residue = !f.is_empty();
+                }
+                _ => {
+                    f.grow_one().unwrap();
+                    residue = false;
+                }
+            }
+        }
+        f.validate().unwrap();
+        assert_eq!(f.len(), m.len());
+        for i in 0..64u64 {
+            for h in [i << 50, i << 53, i << 58] {
+                let (got, want) = (f.may_contain_hash(h), m.contains(h));
+                assert!(got == want || residue && got, "{seed:?} {ops:?} {h:016x}");
+            }
+        }
+        *count += 1;
+        if ops.len() < depth {
+            for op in 0..7 {
+                ops.push(op);
+                go(ops, seed, depth, count);
+                ops.pop();
+            }
+        }
+    }
+    let mut count = 0;
+    go(&mut Vec::new(), &[], 5, &mut count);
+    go(&mut Vec::new(), &[0, 1, 6, 0, 2, 6, 6, 6], 4, &mut count);
+    go(&mut Vec::new(), &[0, 0, 1, 2, 6, 6, 6, 6, 6], 4, &mut count);
+    assert!(count > 8_000, "{count}");
+}
+
+/// One run holding nearly everything: growth has to reorder it in place, and
+/// the counters inside must survive slot-width changes.
+#[test]
+fn single_giant_run() {
+    for (w, regime) in [
+        (8, Regime::Fixed),
+        (8, Regime::Widening),
+        (11, Regime::Widening),
+    ] {
+        for prefix in [0u64, 0x3f << 58, 0x2a << 58] {
+            let cfg = Config::new(6, w, 1)
+                .with_regime(regime)
+                .with_auto_grow(false);
+            let mut f = new(cfg);
+            let mut live: BTreeMap<u64, u64> = BTreeMap::new();
+            let mut rng = Rng(prefix | u64::from(w));
+            for round in 0..4 {
+                while !f.is_loaded() {
+                    let h = prefix | rng.next() >> 6;
+                    for _ in 0..1 + rng.below(6) {
+                        if f.is_loaded() {
+                            break;
+                        }
+                        f.insert_hash(h).unwrap();
+                        *live.entry(h).or_default() += 1;
+                    }
+                }
+                f.validate().unwrap();
+                f.grow_one().unwrap();
+                f.validate().unwrap();
+                assert!(live.keys().all(|&h| f.may_contain_hash(h)), "round {round}");
+            }
+            for (h, n) in live {
+                for _ in 0..n {
+                    f.remove_known_hash(h).unwrap();
+                }
+            }
+            assert_eq!((f.len(), f.table.used), (0, 0));
+        }
+    }
+}
+
+/// A run so long that its two halves cannot be written clear of it takes the
+/// scratch-free reordering path, and ends up exactly like an ordinary copy.
+#[test]
+fn overlapping_run_is_reordered_in_place() {
+    for (r, regime) in [(4, Regime::Fixed), (8, Regime::Widening)] {
+        for prefix in [0u64, 0x155 << 52] {
+            let cfg = Config::new(12, 14, r)
+                .with_regime(regime)
+                .with_auto_grow(false);
+            let (mut a, mut b) = (new(cfg), new(cfg));
+            let mut rng = Rng(prefix ^ u64::from(r));
+            for _ in 1..r {
+                a.grow_one().unwrap();
+                b.grow_one().unwrap();
+            }
+            while !a.is_loaded() {
+                let h = prefix | rng.next() >> 12;
+                for _ in 0..1 + rng.below(4) {
+                    if a.is_loaded() {
+                        break;
+                    }
+                    a.insert_hash(h).unwrap();
+                    b.insert_hash(h).unwrap();
+                }
+            }
+            let before = PARTITIONS.get();
+            a.grow_one().unwrap();
+            b.grow_out_of_place().unwrap();
+            assert_eq!(PARTITIONS.get(), before + 1, "r={r} prefix={prefix:x}");
+            assert_eq!(image(&a), image(&b));
+            a.validate().unwrap();
+        }
+    }
+}
+
+/// Counted entries that run out of bits collapse into a short marker section, so
+/// a run can shrink and leave the packed runs behind it ahead of their new
+/// positions. The plan has to leave room for that.
+#[test]
+fn shrinking_runs_leave_room() {
+    let mut shrunk = 0;
+    for regime in [Regime::Fixed, Regime::Widening] {
+        for copies in [1, 3, 10, 15, 40] {
+            for behind in 1..8u64 {
+                for steps in 1..3 {
+                    let cfg = Config::new(6, 4, 1)
+                        .with_regime(regime)
+                        .with_load_permille(950)
+                        .with_auto_grow(false);
+                    let (mut a, mut b) = (new(cfg), new(cfg));
+                    let mut live = Vec::new();
+                    // Quotient 0 gets both one-bit prefixes, many times each.
+                    let old = [0, 1 << (63 - 6 - steps)];
+                    for h in old.into_iter().flat_map(|h| vec![h; copies]) {
+                        live.push(h);
+                    }
+                    for step in 0..steps + 2 {
+                        if step == steps {
+                            // Quotient 1 is displaced and nothing follows it.
+                            let shift = 64 - a.geo.q;
+                            live = (0..behind).map(|c| 1 << shift | c << (shift - 3)).collect();
+                        }
+                        if step == 0 || step == steps {
+                            for &h in &live {
+                                a.insert_hash(h).unwrap();
+                                b.insert_hash(h).unwrap();
+                            }
+                        }
+                        let used = a.table.used;
+                        a.grow_one().unwrap();
+                        b.grow_out_of_place().unwrap();
+                        shrunk += u32::from(a.table.used < used);
+                        assert_eq!(image(&a), image(&b), "copies={copies} behind={behind}");
+                        a.validate().unwrap();
+                        assert!(old.iter().chain(&live).all(|&h| a.may_contain_hash(h)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(shrunk > 50, "{shrunk}");
+}
+
+/// Fails the k-th allocation of every operation in turn. The operation must
+/// leave length, answers and structure alone and succeed when retried.
+#[test]
+fn every_allocation_can_fail() {
+    let mut hit = [0u32; 3];
+    for (w, r, regime) in [
+        (4, 1, Regime::Widening),
+        (4, 2, Regime::Fixed),
+        (8, 1, Regime::Widening),
+    ] {
+        for k in 0..12 {
+            let mut f = new(Config::new(6, w, r).with_regime(regime));
+            let mut rng = Rng(k as u64);
+            let mut live = Vec::new();
+            // Skew to one quotient so that tails overflow as well.
+            for step in 0..1300 {
+                let op = match step % 9 {
+                    8 => 2,
+                    3 | 6 if !live.is_empty() => 1,
+                    _ => 0,
+                };
+                if op == 2 && (step % 270 != 269 || f.geo.q > 11) {
+                    continue;
+                }
+                let h = match op {
+                    0 if step % 5 == 0 => rng.next(),
+                    0 => 0x3f << 58 | rng.next() >> 6,
+                    1 => live[rng.below(live.len())],
+                    _ => 0,
+                };
+                let run = |f: &mut ZenoFilter| match op {
+                    0 => f.insert_hash(h),
+                    1 => f.remove_known_hash(h),
+                    _ => f.grow_one(),
+                };
+                let before = (f.len(), f.stats().growths, f.geo);
+                let blocks = f.table.dir.blocks();
+                FAIL_AFTER.set(k);
+                let r = run(&mut f);
+                FAIL_AFTER.set(-1);
+                if let Err(e) = r {
+                    assert_eq!(e, Error::Allocation);
+                    hit[op] += 1;
+                    assert_eq!(f.len(), before.0);
+                    if op != 0 {
+                        assert_eq!((f.stats().growths, f.geo), (before.1, before.2));
+                        assert_eq!(f.table.dir.blocks(), blocks);
+                    }
+                    f.validate().unwrap();
+                    assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+                    run(&mut f).unwrap();
+                }
+                match op {
+                    0 => live.push(h),
+                    1 => drop(live.swap_remove(live.iter().position(|&x| x == h).unwrap())),
+                    _ => {}
+                }
+                if step % 40 == 0 {
+                    f.validate().unwrap();
+                    assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+                }
+            }
+        }
+    }
+    assert!(hit[0] > 10 && hit[2] > 10, "injected failures: {hit:?}");
+}
+
+/// A delete that needs a longer marker section may have to append a block.
+#[test]
+fn deferred_delete_can_fail_to_allocate() {
+    // One void over all quotients of a table filled to its last slot.
+    let mut f = new(Config::new(6, 4, 1)
+        .with_auto_grow(false)
+        .with_load_permille(950));
+    f.insert_hash(u64::MAX).unwrap();
+    f.insert_hash(u64::MAX).unwrap();
+    for _ in 0..4 {
+        f.grow_one().unwrap();
+    }
+    let last = f.geo.quotients() - 1;
+    let end = |f: &ZenoFilter| f.table.find(f.geo.slot_of(last) as usize).end.unwrap();
+    // Pile distinct codes onto the last quotients until the final cluster ends
+    // exactly at the end of the allocation. The very last quotient gets none, so
+    // that a delete there can only fall back to its void.
+    let shift = 64 - f.geo.q;
+    let slots = f.table.dir.slots();
+    'fill: for back in 1..=last {
+        for code in 0..8u64 {
+            if end(&f) + 1 == slots {
+                break 'fill;
+            }
+            assert!(!f.is_loaded(), "table filled up before its tail");
+            f.insert_hash((last - back) << shift | code << (shift - 3))
+                .unwrap();
+        }
+    }
+    assert_eq!(end(&f) + 1, slots);
+    f.validate().unwrap();
+    let (len, blocks) = (f.len(), f.table.dir.blocks());
+    let victim = u64::MAX;
+    FAIL_AFTER.set(0);
+    let refused = f.remove_known_hash(victim);
+    FAIL_AFTER.set(-1);
+    assert_eq!(refused, Err(Error::Allocation));
+    assert_eq!((f.len(), f.table.dir.blocks()), (len, blocks));
+    f.validate().unwrap();
+    assert!(f.may_contain_hash(victim));
+    f.remove_known_hash(victim).unwrap();
+    f.validate().unwrap();
+    assert!(f.table.dir.blocks() > blocks && f.may_contain_hash(victim));
+    assert_eq!(f.deferred(), 1);
+}
+
+/// Contract violations must not corrupt the structure, whatever they do to the
+/// answers.
+#[test]
+fn illegal_removes_stay_memory_safe() {
+    for seed in 0..60 {
+        let mut rng = Rng(seed);
+        let mut f = new(Config::new(6, 4, 1));
+        for step in 0..600 {
+            let h = rng.next() & (u64::MAX << 48);
+            match rng.below(20) {
+                0..=8 => f.insert_hash(h).unwrap(),
+                9..=18 => {
+                    let _ = f.remove_known_hash(h);
+                }
+                _ if f.geo.q < 13 => f.grow_one().unwrap(),
+                _ => {}
+            }
+            if step % 20 == 0 {
+                f.validate().unwrap();
+            }
+        }
+        f.validate().unwrap();
+        f.clear();
+        f.validate().unwrap();
+        assert_eq!(f.table.used, 0);
+    }
+}
+
+/// The validator notices single-bit damage to every kind of metadata.
+#[test]
+fn validate_detects_damage() {
+    let build = || {
+        let mut f = new(Config::new(6, 4, 1));
+        let mut rng = Rng(5);
+        for _ in 0..50 {
+            f.insert_hash(rng.next()).unwrap();
+        }
+        for _ in 0..5 {
+            f.grow_one().unwrap();
+        }
+        f
+    };
+    build().validate().unwrap();
+    let n = build().table.dir.units();
+    for u in 0..n {
+        for bit in [0, 17, 63] {
+            let mut f = build();
+            let v = f.table.dir.occupied(u);
+            f.table.dir.set_occupied(u, v ^ 1 << bit);
+            assert!(f.validate().is_err());
+            let mut f = build();
+            let v = f.table.dir.ends(u);
+            f.table.dir.set_ends(u, v ^ 1 << bit);
+            assert!(f.validate().is_err());
+        }
+        let mut f = build();
+        let v = f.table.dir.offset(u);
+        f.table.dir.set_offset(u, v ^ 1);
+        assert_eq!(f.validate().unwrap_err().kind(), InvariantKind::Offset);
+    }
+    let mut f = build();
+    f.len += 1;
+    assert_eq!(f.validate().unwrap_err().kind(), InvariantKind::Count);
+    let mut f = build();
+    f.geo.n -= 1;
+    assert_eq!(f.validate().unwrap_err().kind(), InvariantKind::Geometry);
+    // A void with one end removed.
+    let mut f = build();
+    let (run, at, m) = f
+        .table
+        .runs()
+        .map(|r| {
+            let (at, m) = void::read_marks(&f.table, r);
+            (r, at, m)
+        })
+        .find(|(_, _, m)| m.ends > 0)
+        .unwrap();
+    let lowered = Marks {
+        ends: m.ends - 1,
+        ..m
+    };
+    let d = void::write_marks(&mut f.table, run, at, lowered).unwrap();
+    f.add_marker_slots(d);
+    assert!(matches!(
+        f.validate().unwrap_err().kind(),
+        InvariantKind::Marker | InvariantKind::Count
+    ));
+}

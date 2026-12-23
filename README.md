@@ -1,0 +1,118 @@
+# zeno-filter
+
+[繁體中文](README.zh-TW.md)
+
+An approximate-membership filter for 64-bit digests that grows in place, in small steps. Use it in front of an expensive store to skip lookups for keys that are not there.
+
+- **No false negatives.** After any legal history of inserts, removes and growth, every digest still present answers `true`.
+- **Growth without a second table.** A step rewrites the table inside its own memory. With 16-bit slots the measured extra peak is below 0.1 %; building a new table next to the old one costs 52–95 %.
+- **Fractional growth.** One doubling is split into 1, 2, 3, 4 or 8 steps, so capacity follows the data more closely.
+- **Removes**, duplicates included, for digests you know are present.
+- Safe Rust, no dependencies.
+
+This is an independent Rust implementation of the *Zeno Filter* by Hyuhng Min Kim, Navid Eslami and Niv Dayan ([PACMMOD 4(3), 2026](https://doi.org/10.1145/3802128)). It is not the authors' code, and it differs from the paper where [docs/decisions.md](docs/decisions.md) says so.
+
+**Status: release candidate, not published.** What has and has not been verified is listed [below](#what-has-been-verified).
+
+## Use
+
+```rust
+use zeno_filter::{Config, ZenoFilter};
+
+// 2^8 slots of 12 bits to start with, four growth steps per doubling.
+let mut filter = ZenoFilter::new(Config::new(8, 12, 4))?;
+let digest = 0x91ab_f37d_1020_0042; // from your own 64-bit hash
+
+filter.insert_hash(digest)?;
+assert!(filter.may_contain_hash(digest));
+
+filter.remove_known_hash(digest)?;
+assert!(filter.is_empty());
+# Ok::<(), zeno_filter::Error>(())
+```
+
+[examples/negative_cache.rs](examples/negative_cache.rs) shows a complete setup in front of a store, [examples/growth.rs](examples/growth.rs) what the number of steps changes.
+
+## The contract
+
+1. **Hash first.** Pass complete, evenly distributed 64-bit digests, always from the same hash function and seed. Sequential IDs or digests that share their leading bits make every operation slow.
+2. **Every insert counts.** Insert the same digest twice and it takes two removes. Never skip an insert because the filter already answers `true`.
+3. **Remove only what you can prove is present**, for example because the store just deleted it. Removing a digest that merely tests positive can take away another digest's entry, and the first promise above no longer holds.
+4. **`true` means "maybe".** Check the store.
+
+The filter is a plain in-memory value. To share it, wrap it in an `RwLock`. It keeps no keys and has no file format; rebuild it from the store after a restart or when you change the hash function.
+
+## Choosing parameters
+
+`Config::new(q, slot_bits, growth_steps)`:
+
+| Parameter | Meaning | Start with |
+|---|---|---|
+| `q` | starts with `2^q` slots, 6–40 | 8–12; it grows on its own |
+| `slot_bits` | width of a slot, 4–32 | from the table below |
+| `growth_steps` | steps per doubling: 1, 2, 3, 4, 8 | 2 or 4 |
+
+With `Regime::Fixed`, the default, entries lose one digest bit at each doubling. At a load `α` and after `p` doublings the false-positive rate is about `α · (p/2 + 1) · 2^-(slot_bits - 1)`. With `Regime::Widening`, slots get wider as the filter doubles: the rate rises more slowly, memory per key rises instead. Measured after inserting 2²⁰ keys into a filter that started with 2⁸ slots, two steps per doubling:
+
+| `slot_bits` | fixed: rate | fixed: bits/key | widening: rate | widening: bits/key |
+|---|---|---|---|---|
+| 8 | 6.5 % | 14.6 | 1.4 % | 23.2 |
+| 12 | 0.42 % | 20.3 | 0.088 % | 28.9 |
+| 16 | 0.026 % | 26.0 | 0.0056 % | 34.6 |
+
+If you know the final size in advance, start with a large enough `q` instead: entries keep all their bits and nothing has to grow.
+
+## Measured
+
+2²⁰ inserts on an Apple M4 Pro, 16-bit slots, starting from 2⁸ slots. Times are CPU time and include growth and hashing:
+
+| | ns per insert | longest growth step | hit / miss | peak bits/key | false positives |
+|---|---|---|---|---|---|
+| 1 step per doubling | 159 | 34 ms | 44 / 28 ns | 47.4 | 0.019 % |
+| 2 steps | 185 | 23 ms | 52 / 36 ns | 33.5 | 0.026 % |
+| 4 steps | 251 | 26 ms | 51 / 35 ns | 28.2 | 0.030 % |
+| 8 steps | 377 | 28 ms | 51 / 35 ns | 25.9 | 0.033 % |
+| 1 step, building a new table | 210 | 61 ms | 45 / 27 ns | 71.1 | – |
+| published C++ filter, 4 steps | 754 | 101 ms | 63 / 43 ns | 30.1 | 0.032 % |
+| table of the right size from the start | 61 | none | 42 / 26 ns | 36.7 | 0.0015 % |
+| scalable Bloom filter | 34 | none | 46 / 139 ns | 68.4 | 0.036 % |
+
+More steps save memory. Beyond two they do not shorten the longest pause, because every step rewrites the whole table. The C++ filter ran without its x86 vector code here. [docs/benchmarks.md](docs/benchmarks.md) has the method, more sizes and workloads, and the cases this crate loses.
+
+## Limits
+
+- **Growth is synchronous.** The insert that triggers it waits for the whole step, which takes time proportional to the table. There is no hard real-time bound.
+- **More steps mean more work.** Eight steps per doubling move each entry about 12 times, one step about twice.
+- **Skewed digests are slow.** All operations slow down in proportion to the longest cluster. With half of all digests in one sixteenth of the range, an insert took 0.7 µs at 4,096 keys and 8 µs at 65,536, a removal 21 µs.
+- The false-positive rate is not constant. It depends on the number of doublings and assumes that digests do not depend on the filter's contents. It is no protection against someone who can choose keys and observe answers.
+- A digest can still test positive after its last copy was removed, until the next doubling settles the removal.
+- The table does not shrink.
+- `q + slot_bits - 1` cannot exceed 64, `q` cannot exceed 40. Beyond that, inserts report an error and change nothing.
+- 64-bit targets only.
+
+## What has been verified
+
+| | How |
+|---|---|
+| No false negatives | Lean 4 proof about a model of the algorithm, including slot codes, void markers, delayed removes and in-place growth |
+| The code follows the model | Tests, not a proof: both run the same operations and every occupied slot is compared; two more independent models run in lockstep; exhaustive small cases; fuzzing |
+| Error safety | Every allocation made to fail in turn |
+| The tests notice mistakes | 17 deliberate errors, each caught |
+
+Verified on Apple Silicon with macOS and Rust 1.97. **Not yet verified:** Linux, x86-64, and the declared minimum Rust version 1.85, which has only been checked by a lint. [lean/REFINEMENT.md](lean/REFINEMENT.md) maps theorems to code and lists the gaps between them.
+
+## Development
+
+```bash
+./scripts/check.sh candidate
+```
+
+runs everything except benchmarks and long tests. It needs stable Rust, Python 3.9+ and Lean 4.36.0 through elan. Design notes, test plan and benchmark protocol are in [docs/](docs/), in Chinese. Current state: [STATUS.md](STATUS.md).
+
+## Licence
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT licence](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 licence, shall be dual licensed as above, without any additional terms or conditions.
+
+The published C++ filter under `reference/upstream` is BSD-3-Clause and only used for comparison; it is not part of this package. See [NOTICE.md](NOTICE.md).

@@ -1,0 +1,80 @@
+# 目前進度
+
+## M0　2026-12
+
+
+- Apple Silicon 上 bootstrap 通過。Rust 兩項獨立自測、2048 事件 replay、630 列幾何表、Lean 4.36.0 七個基礎引理的公理稽核。僅在外部暫存目錄以一次性模型驗證 candidate 指令接線，未交付該替身。
+- ./scripts/reference.sh 預設成功，45,056 次固定 cohort 查詢符合前綴模型。./scripts/reference.sh 4 4 出現漏報和原始程序停滯，案例見 docs/00-source.md。此處沒有原生 Linux、VM 或並行測量。
+- 在真正的 Cargo crate 建立前，./scripts/check.sh candidate 應以 exit 2 拒絕驗收。不是 bootstrap 失敗。
+
+## M1　2026-12-22　完成
+
+- 範圍：公開 API、設定檢查、整數幾何、錯誤型別、以出生前綴 multiset 實作的第一版引擎。該引擎之後移到 `tests/support/prefix_model.rs`，只作獨立對照。
+- 檔案：`Cargo.toml`、`src/{lib,config,error,geometry,schedule}.rs`、`scripts/gen_schedule_rs.py`、`tests/{contract,config}.rs`、`lean/Zeno/{Schedule,Geometry,Tokens}.lean`。
+- 結果：`./scripts/check.sh candidate` 通過，candidate 誤報 4/512。
+- 測試：T01 `tests/config.rs`；T02 `geometry::tests`（630 列、小域全反算、大域邊界）；T06 `deletes_consume_the_longest_prefix`。
+- 證明：P1 幾何、P2 前綴 token 與合法歷史不漏報，公理僅 propext、Classical.choice、Quot.sound。只涵蓋模型。
+
+## M2–M6　2026-12-22　完成
+
+正式引擎是 packed RSQF，不呼叫任何基線。
+
+| 階段 | 內容 | 主要測試 | 證明 |
+|---|---|---|---|
+| M2 | 非壓縮 runs 與 out-of-place 擴張，保留在 `tests/support/runs_model.rs` | `tests/models.rs` 兩模型與正式引擎逐步比對；突變 `forward-move` 被 17 項測試抓到 | – |
+| M3 | 64 槽單位、rank/select、位移、offset 飽和、尾端追加、獨立 validator | `table::tests`、`rank_select::tests`、`codec::tests`、`validate_detects_damage` | P3、P4 |
+| M4 | 自定界 void 標記區，無側表 | `small_void_forests_exhaustively`、`split_matches_the_interval_definition` | P5 |
+| M5 | 延遲刪除與倍增前清理 | `lazy_equals_eager`、`short_operation_strings_exhaustively` | P5 |
+| M6 | 幾何目錄、原地擴張、逐塊變寬 | `in_place_equals_out_of_place`、`every_allocation_can_fail`、`shrinking_runs_leave_room`、`tests/memory.rs` | P6 |
+
+- 證明只涵蓋 Lean 模型。與 Rust 的對應靠測試，已知落差列在 `lean/REFINEMENT.md`。
+- 設計取捨與最小例子見 `docs/decisions.md`。
+
+## M7　2026-12-22　本機可做部分完成
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| P7 端到端證明 | `query_no_false_negatives` 等，公理僅 propext、Classical.choice、Quot.sound | `python3 scripts/audit.py` |
+| Lean 與 Rust 共同向量 | 6 組、4742 個操作，答案與每個佔用槽的位置、內容全部一致 | `python3 scripts/lean_vectors.py`，再跑 `cargo test --features internals --test lean_vectors` |
+| T11 屬性測試 | clear、拒絕後重試、max_q、槽數表、誤報率落在理論值 5σ 內 | `cargo test --test properties` |
+| 長歷史 | 1,000 × 10,000 次合法操作，與兩個模型同步，通過 | `cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 30 分鐘，`legal` 569,271 次、`hostile` 3,333,398 次，無失敗 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri | `tests/small.rs` 通過 | `cargo +nightly miri test --test small` |
+| 突變 | 17 個全部被抓到，含規格要求的六個與 `forward-move` | `python3 scripts/mutants.py` |
+| CI | `.github/workflows/` 已寫，**從未執行過** | – |
+| 基準 | E1–E5、E7 完成，跑完的組別零漏報。結果與圖表見 `docs/benchmarks.md`，原始資料在 `results/src-683adf2491aa/`（不進版本控制） | `python3 scripts/bench.py all`，約 7 分鐘 |
+
+這個階段靠測試找到並修正的問題：
+
+- 突變 `plan-without-lead` 起初存活。補上 `shrinking_runs_leave_room`：倍增使前面的 run 變短時，後面的 run 必須有退路。程式原本就正確，缺的是測試。
+- 偏斜資料下，刪除一筆的時間是叢集長度的平方（6,000 筆時 28 µs）。`Table::lower_offsets` 改為一次走訪，降到 2 µs。
+
+基準的主要發現：
+
+- 原地擴張的額外峰值接近 0（加寬槽位時 2.5%），另建新表是 52–95%，單步時間約為原地的兩倍。
+- 每次倍增分 2 步的最長停頓最短。再多只省記憶體，不縮短停頓，因為每一步都改寫整張表。
+- 較差的情況：只插入時 Bloom filter 快 5–11 倍；事先知道最終數量時，固定大小的表更快、誤報率低 13–22 倍；偏斜 digest 很慢。
+- 量測前修正了三個基準缺陷：官方版被逐筆計時又獨自負擔雜湊、E5 初始表格放不下資料、E1 把測試鍵算進過濾器記憶體。
+
+## M8　2026-12-22　發行候選備妥，未發布
+
+- `README.md`、`README.zh-TW.md`、`CHANGELOG.md`、`NOTICE.md`、rustdoc、`examples/`。原本的交接說明移到 `docs/HANDOFF.md`。
+- `cargo package` 成功，63 個檔案、198 KiB。解包後以全部 feature 重跑測試與範例，通過。
+- 授權為 MIT OR Apache-2.0（2026-12-22 決定），全文在 `LICENSE-MIT`、`LICENSE-APACHE`，著作權人寫作「The zeno-filter authors」。
+- `Cargo.toml` 仍設 `publish = false`，等 repository 網址確定。
+
+## 尚未驗證
+
+- **Linux、x86-64**　沒有實機。只做過 `cargo check --target x86_64-unknown-linux-gnu`。
+- **MSRV 1.85**　未安裝該版本，只有 clippy 的 `incompatible_msrv` 檢查。
+- **GitHub Actions**　工作流程只檢查過 YAML 語法。
+- **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
+- **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。
+- **硬體快取失誤計數**　macOS 需要額外權限，E4 只量時間與大小。
+- **官方 C++ 4/4 漏報的根因**　未定位。Rust 在同一 digest 序列零漏報。
+- **官方 C++ r=8 當掉的原因**　未調查。15 次全部以斷言失敗或記憶體區段錯誤結束，基準中列為失敗組。
+- **安靜機器上的計時**　量測時負載為 11–16（12 核心）。報告以 CPU 時間為主，離散度與信賴區間都有列出。
+
+## 發布前需要決定
+
+- repository 網址。README 內的相對連結要靠它才能在 crates.io 上使用。

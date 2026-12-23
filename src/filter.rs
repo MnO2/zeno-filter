@@ -1,0 +1,418 @@
+//! The public filter: digests in, membership answers out.
+
+use crate::check::{check, Totals};
+use crate::codec::{covers, encode_entry, Marks, MAX_COUNT};
+use crate::config::Config;
+use crate::error::{Error, InvariantError, InvariantKind};
+use crate::geometry::Geometry;
+use crate::growth;
+use crate::runs::{longest_match, Entries, Hit};
+use crate::storage::UNIT;
+use crate::table::{Run, Table};
+use crate::void;
+use core::fmt;
+
+/// An expandable approximate-membership multiset over 64-bit digests.
+///
+/// See the [crate documentation](crate) for the contract. All operations are
+/// synchronous; growth happens inside the insert that needs it.
+pub struct ZenoFilter {
+    cfg: Config,
+    geo: Geometry,
+    table: Table,
+    /// Successful inserts minus successful removes.
+    len: u64,
+    marker_slots: u64,
+    /// Deletes of voids that the next doubling settles.
+    deferred: u64,
+    /// Tokens kept although `len` no longer counts them. Only an illegal remove
+    /// can cause any; dropping them instead could lose a live digest.
+    surplus: u64,
+    growths: u64,
+    moved: u64,
+    peak_scratch: u64,
+    #[cfg(any(test, feature = "internals"))]
+    pub(crate) eager_deletes: bool,
+}
+
+/// Point-in-time measurements of a filter.
+///
+/// `growths`, `moved_entries` and `peak_scratch_bytes` accumulate until
+/// [`ZenoFilter::clear`]; everything else describes the current state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    /// Quotient bits.
+    pub q: u8,
+    /// Physical slot width used for new entries.
+    pub slot_bits: u8,
+    /// Growth step within the current period, below `growth_steps`.
+    pub epoch: u8,
+    /// Growth steps per doubling.
+    pub growth_steps: u8,
+    /// Completed doublings.
+    pub periods: u8,
+    /// Canonical slots, the denominator of the load factor.
+    pub slots: u64,
+    /// Logical copies: successful inserts minus successful removes.
+    pub len: u64,
+    /// Physical slots holding entries, counters or markers.
+    pub used_slots: u64,
+    /// Physical slots allocated, including the overflow tail.
+    pub allocated_slots: u64,
+    /// Data blocks.
+    pub blocks: u64,
+    /// Bytes requested from the allocator for data blocks and directory.
+    pub capacity_bytes: u64,
+    /// The part of `capacity_bytes` taken by the directory.
+    pub directory_bytes: u64,
+    /// The part of `used_slots` taken by void markers.
+    pub marker_slots: u64,
+    /// Growth steps performed.
+    pub growths: u64,
+    /// Physical slots rewritten by growth steps.
+    pub moved_entries: u64,
+    /// Most bytes a growth step held in two copies at once.
+    pub peak_scratch_bytes: u64,
+}
+
+impl ZenoFilter {
+    /// Creates an empty filter.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for an unsupported configuration,
+    /// [`Error::LayoutOverflow`] or [`Error::Allocation`] if the initial table
+    /// cannot be allocated.
+    pub fn new(cfg: Config) -> Result<Self, Error> {
+        cfg.validate()?;
+        let geo = Geometry::new(&cfg);
+        let slots = growth::layout_slots(&geo, 0)?;
+        Ok(Self {
+            cfg,
+            geo,
+            table: Table::new(slots, geo.w)?,
+            len: 0,
+            marker_slots: 0,
+            deferred: 0,
+            surplus: 0,
+            growths: 0,
+            moved: 0,
+            peak_scratch: 0,
+            #[cfg(any(test, feature = "internals"))]
+            eager_deletes: false,
+        })
+    }
+
+    /// Adds one occurrence of `h`.
+    ///
+    /// Always adds, also when `h` or a colliding digest is already present. If
+    /// the load threshold is reached, the filter first grows until it is not.
+    ///
+    /// # Errors
+    ///
+    /// The digest was not added. [`Error::Full`] if growth is needed but
+    /// disabled; otherwise the limit or allocation failure that stopped it.
+    /// Growth steps completed before the failure are kept.
+    pub fn insert_hash(&mut self, h: u64) -> Result<(), Error> {
+        while self.is_loaded() {
+            if !self.cfg.auto_grow {
+                return Err(Error::Full);
+            }
+            self.grow_one()?;
+        }
+        if self.len >= MAX_COUNT {
+            return Err(Error::CountOverflow);
+        }
+        let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
+        let fresh = self.geo.fresh_code(h);
+        let place = self.table.find(slot);
+        let start = place.start;
+        let Some(end) = place.end else {
+            self.table.splice(slot, place, start, 0, &[fresh as u32])?;
+            self.len += 1;
+            return Ok(());
+        };
+        let mut it = Entries::new(&self.table, start, end);
+        let mut at = start;
+        for e in it.by_ref() {
+            if e.code == fresh {
+                let buf = encode_entry(fresh, e.count + 1, self.table.w());
+                self.table
+                    .splice(slot, place, e.at, e.len, buf.as_slice())?;
+                self.len += 1;
+                return Ok(());
+            }
+            if e.code > fresh {
+                break;
+            }
+            at = e.at + e.len;
+        }
+        if it.broken {
+            return Err(Error::Corrupted);
+        }
+        self.table.splice(slot, place, at, 0, &[fresh as u32])?;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Whether `h` may be present.
+    ///
+    /// `false` is definitive: as long as every remove followed the contract, no
+    /// occurrence of `h` is stored. `true` must be confirmed elsewhere.
+    #[must_use]
+    pub fn may_contain_hash(&self, h: u64) -> bool {
+        let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
+        let place = self.table.find(slot);
+        let Some(end) = place.end else {
+            return false;
+        };
+        let mut it = Entries::new(&self.table, place.start, end);
+        let (w, fresh) = (self.table.w(), self.geo.fresh_code(h));
+        // Undecodable data answers "maybe".
+        it.any(|e| covers(e.code, fresh, w)) || it.marks().is_live() || it.broken
+    }
+
+    /// Removes one occurrence of a digest that is known to be present.
+    ///
+    /// The caller must hold proof, such as an authoritative index, that at least
+    /// one occurrence of `h` is stored. Removing a digest that merely tests
+    /// positive may take away the entry of another digest, after which the filter
+    /// can no longer promise the absence of false negatives.
+    ///
+    /// # Errors
+    ///
+    /// The filter is unchanged. [`Error::NoMatch`] if nothing stored covers
+    /// `h`, [`Error::Allocation`] if recording the removal needed more slots.
+    pub fn remove_known_hash(&mut self, h: u64) -> Result<(), Error> {
+        let i = self.geo.quotient(h);
+        let slot = self.geo.slot_of(i) as usize;
+        let place = self.table.find(slot);
+        let Some(end) = place.end.filter(|_| self.len > 0) else {
+            return Err(Error::NoMatch);
+        };
+        let start = place.start;
+        match longest_match(&self.table, start, end, self.geo.fresh_code(h)) {
+            Hit::Broken => return Err(Error::Corrupted),
+            Hit::Entry(e) => {
+                let buf = encode_entry(e.code, e.count - 1, self.table.w());
+                self.table
+                    .splice(slot, place, e.at, e.len, buf.as_slice())?;
+            }
+            Hit::Marks(at, marks) => self.remove_void(i, Run { slot, start, end }, at, marks)?,
+        }
+        self.len -= 1;
+        if self.len == 0 && self.table.used > 0 {
+            // Only deletes still to be settled are left.
+            self.reset();
+        }
+        Ok(())
+    }
+
+    fn remove_void(&mut self, i: u64, run: Run, at: usize, mut marks: Marks) -> Result<(), Error> {
+        #[cfg(any(test, feature = "internals"))]
+        if self.eager_deletes && marks.singles == 0 {
+            debug_assert!(self.deferred == 0);
+            let change = void::remove_eagerly(&mut self.table, &self.geo, i);
+            self.add_marker_slots(change.ok_or(Error::NoMatch)?);
+            return Ok(());
+        }
+        let _ = i;
+        let deferred = marks.consume().ok_or(Error::NoMatch)?;
+        let change = void::write_marks(&mut self.table, run, at, marks)?;
+        self.add_marker_slots(change);
+        self.deferred += u64::from(deferred);
+        Ok(())
+    }
+
+    fn add_marker_slots(&mut self, change: i64) {
+        self.marker_slots = self.marker_slots.saturating_add_signed(change);
+    }
+
+    /// Performs exactly one growth step, whatever the load or the automatic
+    /// growth setting.
+    ///
+    /// Answers do not change, except that digests which still tested positive
+    /// after their removal may stop doing so when the step completes a doubling.
+    ///
+    /// # Errors
+    ///
+    /// The geometry and all answers for live digests are unchanged. The limits
+    /// are checked in the order [`Error::CapacityLimit`], [`Error::WidthLimit`],
+    /// [`Error::HashBitsExhausted`], [`Error::LayoutOverflow`], before
+    /// [`Error::Allocation`].
+    pub fn grow_one(&mut self) -> Result<(), Error> {
+        let (new, plan) = self.plan_growth()?;
+        let directory = self.table.dir.directory_bytes();
+        let mut scratch = growth::prepare(&mut self.table, &new, &plan)?;
+        if self.table.dir.directory_bytes() != directory {
+            // The directory may have been reallocated.
+            scratch = scratch.max(directory);
+        }
+        growth::commit(&mut self.table, &self.geo, &new, &plan);
+        self.peak_scratch = self.peak_scratch.max(scratch as u64);
+        self.finish_growth(new, &plan);
+        Ok(())
+    }
+
+    /// Settles deferred deletes if the next step needs exact marks, then sizes
+    /// the step.
+    fn plan_growth(&mut self) -> Result<(Geometry, growth::Plan), Error> {
+        let new = self.geo.next()?;
+        growth::layout_slots(&new, 0)?;
+        if new.q != self.geo.q {
+            self.settle();
+        }
+        let mut plan = growth::plan(&self.table, &self.geo, &new);
+        if new.q == self.geo.q {
+            plan.marker_slots = self.marker_slots as usize;
+        }
+        Ok((new, plan))
+    }
+
+    fn finish_growth(&mut self, new: Geometry, plan: &growth::Plan) {
+        self.geo = new;
+        self.marker_slots = plan.marker_slots as u64;
+        self.growths += 1;
+        self.moved = self.moved.saturating_add(plan.used as u64);
+    }
+
+    fn settle(&mut self) {
+        if self.deferred > 0 {
+            let done = void::clean_up(&mut self.table, &self.geo);
+            self.add_marker_slots(done.marker_slots);
+            self.surplus = self.surplus.saturating_add(done.unmatched);
+            self.deferred = 0;
+        }
+    }
+
+    /// Logical copies stored: successful inserts minus successful removes.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether [`len`](Self::len) is zero. An empty filter answers `false` for
+    /// every digest.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Removes everything and resets the accumulated statistics.
+    ///
+    /// Keeps the current geometry and its allocation for reuse.
+    pub fn clear(&mut self) {
+        if self.table.used > 0 {
+            self.reset();
+        }
+        self.len = 0;
+        self.growths = 0;
+        self.moved = 0;
+        self.peak_scratch = 0;
+    }
+
+    fn reset(&mut self) {
+        self.table.clear();
+        self.marker_slots = 0;
+        self.deferred = 0;
+        self.surplus = 0;
+    }
+
+    /// Current measurements. Takes time proportional to the number of data
+    /// blocks, about the square root of the slots.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        let dir = &self.table.dir;
+        Stats {
+            q: self.geo.q,
+            slot_bits: self.geo.w,
+            epoch: self.geo.e,
+            growth_steps: self.geo.r,
+            periods: self.geo.p,
+            slots: self.geo.n,
+            len: self.len,
+            used_slots: self.table.used,
+            allocated_slots: (dir.units() * UNIT) as u64,
+            blocks: dir.blocks() as u64,
+            capacity_bytes: dir.capacity_bytes() as u64,
+            directory_bytes: dir.directory_bytes() as u64,
+            marker_slots: self.marker_slots,
+            growths: self.growths,
+            moved_entries: self.moved,
+            peak_scratch_bytes: self.peak_scratch,
+        }
+    }
+
+    /// Checks the whole structure in linear time.
+    ///
+    /// Covers geometry, block layout, the pairing and bounds of runs, stored
+    /// offsets, decodability and canonical form of every run, the nesting of void
+    /// markers, and all counters. It cannot detect a digest that was removed
+    /// although it was never inserted.
+    ///
+    /// # Errors
+    ///
+    /// The first violation, with its class and an internal index. Never digest
+    /// contents.
+    pub fn validate(&self) -> Result<(), InvariantError> {
+        let Totals {
+            marker_slots,
+            tokens,
+            deferred,
+            ..
+        } = check(&self.table, &self.geo)?;
+        let fail = |v: u64| Err(InvariantError::new(InvariantKind::Count, v));
+        if marker_slots != self.marker_slots {
+            return fail(self.marker_slots);
+        }
+        if deferred != self.deferred {
+            return fail(self.deferred);
+        }
+        if tokens != self.len + self.deferred + self.surplus {
+            return fail(self.len);
+        }
+        Ok(())
+    }
+
+    /// Whether the next insert has to grow first.
+    #[inline]
+    pub(crate) fn is_loaded(&self) -> bool {
+        // used < 2^42 and n < 2^41, so neither product overflows.
+        self.table.used * 1000 >= self.geo.n * u64::from(self.cfg.load_permille)
+    }
+}
+
+/// Comparison baselines and hooks for benchmarks. Not part of the public API.
+#[cfg(any(test, feature = "internals"))]
+impl ZenoFilter {
+    pub(crate) fn grow_out_of_place(&mut self) -> Result<(), Error> {
+        let (new, plan) = self.plan_growth()?;
+        let table = growth::copy_out_of_place(&self.table, &self.geo, &new, &plan)?;
+        self.peak_scratch = self
+            .peak_scratch
+            .max(self.table.dir.capacity_bytes() as u64);
+        self.table = table;
+        self.finish_growth(new, &plan);
+        Ok(())
+    }
+
+    pub(crate) fn table(&self) -> &Table {
+        &self.table
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deferred(&self) -> u64 {
+        self.deferred
+    }
+}
+
+impl fmt::Debug for ZenoFilter {
+    /// Shows measurements only, never stored contents.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ZenoFilter").field(&self.stats()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests;

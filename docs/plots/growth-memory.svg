@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" width="720" height="440" role="img" aria-label="Memory needed while growing" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
+<rect width="720" height="440" fill="#ffffff"/>
+<text x="64.0" y="26.0" fill="#191919" text-anchor="start" font-size="16" font-weight="600">Memory needed while growing</text>
+<text x="64.0" y="45.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">Peak bits per key during each growth step, 16-bit slots, 4 steps per doubling</text>
+<line x1="64" x2="692" y1="384.0" y2="384.0" stroke="#e6e6e6"/>
+<text x="56.0" y="388.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">0</text>
+<line x1="64" x2="692" y1="337.3" y2="337.3" stroke="#e6e6e6"/>
+<text x="56.0" y="341.3" fill="#666666" text-anchor="end" font-size="12" font-weight="400">10</text>
+<line x1="64" x2="692" y1="290.7" y2="290.7" stroke="#e6e6e6"/>
+<text x="56.0" y="294.7" fill="#666666" text-anchor="end" font-size="12" font-weight="400">20</text>
+<line x1="64" x2="692" y1="244.0" y2="244.0" stroke="#e6e6e6"/>
+<text x="56.0" y="248.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">30</text>
+<line x1="64" x2="692" y1="197.3" y2="197.3" stroke="#e6e6e6"/>
+<text x="56.0" y="201.3" fill="#666666" text-anchor="end" font-size="12" font-weight="400">40</text>
+<line x1="64" x2="692" y1="150.7" y2="150.7" stroke="#e6e6e6"/>
+<text x="56.0" y="154.7" fill="#666666" text-anchor="end" font-size="12" font-weight="400">50</text>
+<line x1="64" x2="692" y1="104.0" y2="104.0" stroke="#e6e6e6"/>
+<text x="56.0" y="108.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">60</text>
+<text x="64.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^13</text>
+<text x="153.7" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^14</text>
+<text x="243.4" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^15</text>
+<text x="333.1" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^16</text>
+<text x="422.9" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^17</text>
+<text x="512.6" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^18</text>
+<text x="602.3" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^19</text>
+<text x="692.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">2^20</text>
+<text x="692.0" y="428.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">keys in the filter</text>
+<text x="64.0" y="94.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">bits per key</text>
+<circle cx="69" cy="62" r="5" fill="#257de0"/>
+<text x="79.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">this crate, in place</text>
+<circle cx="231.0" cy="62" r="5" fill="#00b894"/>
+<text x="241.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">published C++, in place</text>
+<circle cx="412.79999999999995" cy="62" r="5" fill="#f47230"/>
+<text x="422.8" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">build a new table</text>
+<polyline points="72.8,134.6 95.2,141.0 117.7,144.5 140.1,145.0 162.5,146.3 184.9,150.8 207.4,156.4 229.8,154.5 252.2,156.4 274.6,159.4 297.1,160.2 319.5,162.2 341.9,164.3 364.4,166.0 386.8,167.5 409.2,166.7 431.6,166.7 454.1,170.1 476.5,171.0 498.9,170.5 521.4,170.6 543.8,171.3 566.2,172.8 588.6,172.6 611.1,172.9 633.5,174.3 655.9,174.5 678.4,174.5" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="678.4" cy="174.5" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polyline points="73.1,239.3 96.2,244.7 117.9,243.4 140.1,245.3 162.8,245.9 185.3,249.6 207.6,251.7 229.8,246.6 252.5,252.4 274.7,250.2 297.3,252.5 319.5,253.4 342.0,255.2 364.4,255.0 386.9,256.4 409.2,253.9 431.7,255.5 454.1,257.6 476.6,256.6 498.9,257.2 521.4,256.9 543.8,257.7 566.2,258.5 588.7,257.4 611.1,258.5 633.5,259.0 655.9,258.6 678.4,259.1" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="678.4" cy="259.1" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<polyline points="72.8,247.2 95.2,252.4 117.7,252.3 140.1,253.1 162.5,254.1 184.9,258.2 207.4,260.7 229.8,256.9 252.2,262.3 274.6,260.9 297.1,263.0 319.5,263.3 341.9,265.2 364.4,265.4 386.8,266.8 409.2,264.9 431.6,266.6 454.1,268.7 476.5,267.8 498.9,268.0 521.4,267.9 543.8,268.8 566.2,269.6 588.6,268.7 611.1,269.8 633.5,270.3 655.9,270.1 678.4,270.2" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="678.4" cy="270.2" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+</svg>

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 440" width="720" height="440" role="img" aria-label="False positives against memory" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">
+<rect width="720" height="440" fill="#ffffff"/>
+<text x="64.0" y="26.0" fill="#191919" text-anchor="start" font-size="16" font-weight="600">False positives against memory</text>
+<text x="64.0" y="45.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">After inserting 2^20 keys, starting from 2^8 slots; three seeds, median</text>
+<line x1="64" x2="692" y1="104.0" y2="104.0" stroke="#e6e6e6"/>
+<text x="56.0" y="108.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">100%</text>
+<line x1="64" x2="692" y1="160.0" y2="160.0" stroke="#e6e6e6"/>
+<text x="56.0" y="164.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">10%</text>
+<line x1="64" x2="692" y1="216.0" y2="216.0" stroke="#e6e6e6"/>
+<text x="56.0" y="220.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">1%</text>
+<line x1="64" x2="692" y1="272.0" y2="272.0" stroke="#e6e6e6"/>
+<text x="56.0" y="276.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">0.1%</text>
+<line x1="64" x2="692" y1="328.0" y2="328.0" stroke="#e6e6e6"/>
+<text x="56.0" y="332.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">0.01%</text>
+<line x1="64" x2="692" y1="384.0" y2="384.0" stroke="#e6e6e6"/>
+<text x="56.0" y="388.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">0.001%</text>
+<text x="64.0" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">10</text>
+<text x="160.6" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">20</text>
+<text x="257.2" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">30</text>
+<text x="353.8" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">40</text>
+<text x="450.5" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">50</text>
+<text x="547.1" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">60</text>
+<text x="643.7" y="404.0" fill="#666666" text-anchor="middle" font-size="12" font-weight="400">70</text>
+<text x="692.0" y="428.0" fill="#666666" text-anchor="end" font-size="12" font-weight="400">bits per key</text>
+<text x="64.0" y="94.0" fill="#666666" text-anchor="start" font-size="12" font-weight="400">false-positive rate</text>
+<circle cx="69" cy="62" r="5" fill="#257de0"/>
+<text x="79.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">fixed slots</text>
+<circle cx="171.6" cy="62" r="5" fill="#f47230"/>
+<text x="181.6" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">widening slots</text>
+<circle cx="294.0" cy="62" r="5" fill="#00b894"/>
+<text x="304.0" y="66.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">other filters</text>
+<circle cx="137.8" cy="117.6" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="128.8" y="121.6" fill="#191919" text-anchor="end" font-size="12" font-weight="400">4 bits</text>
+<circle cx="108.4" cy="170.4" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="99.4" y="174.4" fill="#191919" text-anchor="end" font-size="12" font-weight="400">8 bits</text>
+<circle cx="163.7" cy="237.0" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="154.7" y="241.0" fill="#191919" text-anchor="end" font-size="12" font-weight="400">12 bits</text>
+<circle cx="218.9" cy="305.2" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="209.9" y="309.2" fill="#191919" text-anchor="end" font-size="12" font-weight="400">16 bits</text>
+<circle cx="136.1" cy="143.3" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="145.1" y="147.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">4 bits</text>
+<circle cx="191.3" cy="207.8" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="200.3" y="211.8" fill="#191919" text-anchor="start" font-size="12" font-weight="400">8 bits</text>
+<circle cx="246.6" cy="275.1" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="255.6" y="279.1" fill="#191919" text-anchor="start" font-size="12" font-weight="400">12 bits</text>
+<circle cx="301.8" cy="342.0" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="310.8" y="346.0" fill="#191919" text-anchor="start" font-size="12" font-weight="400">16 bits</text>
+<circle cx="321.5" cy="374.5" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="330.5" y="378.5" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 16 bits</text>
+<circle cx="263.1" cy="323.3" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="272.1" y="327.3" fill="#191919" text-anchor="start" font-size="12" font-weight="400">size known in advance, 13 bits</text>
+<circle cx="628.2" cy="296.5" r="5" fill="#00b894" stroke="#ffffff" stroke-width="2"/>
+<text x="619.2" y="300.5" fill="#191919" text-anchor="end" font-size="12" font-weight="400">scalable Bloom</text>
+</svg>

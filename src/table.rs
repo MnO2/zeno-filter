@@ -1,0 +1,449 @@
+//! The rank-and-select quotient filter: runs over packed slots.
+//!
+//! The `j`-th occupied canonical slot owns the run closed by the `j`-th run-end
+//! bit. A run starts at its canonical slot or right after the previous run,
+//! whichever is later, and there is no wraparound. Each unit stores how far runs
+//! from earlier units reach into it, so a lookup never starts more than one
+//! unit away unless that byte is saturated.
+//!
+//! A slot is free exactly if all runs whose canonical slot does not exceed it
+//! end before it.
+
+use crate::codec::mask;
+use crate::error::Error;
+use crate::rank_select::select;
+use crate::storage::{Directory, UNIT};
+
+/// Offset byte meaning "255 or more, recompute".
+const SATURATED: u8 = u8::MAX;
+
+/// Packed runs without any notion of geometry or digests.
+pub(crate) struct Table {
+    pub dir: Directory,
+    /// Logical slot width. Blocks may already be laid out for wider slots.
+    pub width: u8,
+    /// Physical slots in use.
+    pub used: u64,
+}
+
+impl Table {
+    pub fn new(slots: usize, width: u8) -> Result<Self, Error> {
+        let mut dir = Directory::new();
+        dir.extend_to(slots.div_ceil(UNIT), width)?;
+        Ok(Self {
+            dir,
+            width,
+            used: 0,
+        })
+    }
+
+    #[inline]
+    pub fn w(&self) -> u32 {
+        u32::from(self.width)
+    }
+
+    #[inline]
+    pub fn get(&self, s: usize) -> u64 {
+        self.dir.get(s, self.w())
+    }
+
+    /// Slots of unit `u` onward claimed by runs of earlier units, given the
+    /// stored byte.
+    #[inline]
+    fn widen_offset(&self, u: usize, stored: u8) -> usize {
+        if stored == SATURATED {
+            self.true_offset(u)
+        } else {
+            usize::from(stored)
+        }
+    }
+
+    /// Recomputes a saturated offset from the nearest exact one before it.
+    /// Unit 0 is always exact because nothing precedes it.
+    #[cold]
+    fn true_offset(&self, u: usize) -> usize {
+        let mut v = u - 1;
+        while self.dir.offset(v) == SATURATED {
+            v -= 1;
+        }
+        let mut next = v * UNIT + usize::from(self.dir.offset(v));
+        for v in v..u {
+            let runs = self.dir.occupied(v).count_ones();
+            if runs > 0 {
+                next = Ends::from(self, next).nth(self, runs) + 1;
+            }
+        }
+        next.saturating_sub(u * UNIT)
+    }
+
+    /// Where the run of canonical slot `s` is, or would be.
+    #[inline]
+    pub fn find(&self, s: usize) -> Place {
+        let (u, lane) = (s / UNIT, (s % UNIT) as u32);
+        let (stored, occupied) = self.dir.head(u);
+        let base = u * UNIT + self.widen_offset(u, stored);
+        let earlier = (occupied & mask(lane)).count_ones();
+        let mut ends = Ends::from(self, base);
+        let mut start = base;
+        if earlier > 0 {
+            start = ends.nth(self, earlier) + 1;
+        }
+        let end = (occupied >> lane & 1 == 1).then(|| ends.nth(self, 1));
+        Place {
+            start: start.max(s),
+            end,
+        }
+    }
+
+    /// First slot at or after `f` that no run claims, given that all runs of
+    /// canonical slots up to `s` end before `f`. With `shiftable`, instead the
+    /// first slot where the run after it, if any, sits at its canonical slot.
+    ///
+    /// Every run that starts later but reaches the current frontier pushes it to
+    /// its own end. May return a slot just past the allocation.
+    fn frontier_from(&self, s: usize, mut f: usize, shiftable: bool) -> usize {
+        let last_unit = self.dir.units();
+        let mut unit = s / UNIT;
+        let mut occupied = self.dir.occupied(unit) & !mask((s % UNIT) as u32 + 1);
+        let mut ends = Ends::from(self, f);
+        loop {
+            // Runs whose canonical slot the frontier has reached.
+            let limit = f - usize::from(shiftable);
+            let mut runs = 0;
+            while unit < limit / UNIT {
+                runs += occupied.count_ones();
+                unit += 1;
+                if unit >= last_unit {
+                    break;
+                }
+                occupied = self.dir.occupied(unit);
+            }
+            if unit < last_unit {
+                let reached = mask((limit % UNIT) as u32 + 1);
+                runs += (occupied & reached).count_ones();
+                occupied &= !reached;
+            }
+            if runs == 0 {
+                return f;
+            }
+            f = ends.nth(self, runs) + 1;
+            if f >= self.dir.slots() {
+                return f;
+            }
+        }
+    }
+
+    /// Finds the free slot that opening one slot at `f` consumes, appending
+    /// blocks if there is none before the end of the allocation. Looks `extra`
+    /// slots ahead, so that opening that many cannot fail halfway. All runs of
+    /// canonical slots up to `s` must end before `f`.
+    fn make_room(&mut self, s: usize, f: usize, extra: usize) -> Result<usize, Error> {
+        let free = self.frontier_from(s, f, false);
+        let mut last = free;
+        for _ in 1..extra {
+            if last + 1 < self.dir.slots() {
+                last = self.frontier_from(last, last + 1, false);
+            } else {
+                last += 1;
+            }
+        }
+        // The overflow past the canonical slots never exceeds the slots in use.
+        self.dir.extend_to(last / UNIT + 1, self.width)?;
+        Ok(free)
+    }
+
+    /// Replaces `old` slots at `at` in the run of canonical slot `s`, which must
+    /// currently be at `place`.
+    ///
+    /// Without a run at `s`, `at` must be `place.start`, and a run is created. A
+    /// run that loses its last slot disappears. The only failure is extending the
+    /// allocation, which happens before anything is modified.
+    pub fn splice(
+        &mut self,
+        s: usize,
+        place: Place,
+        at: usize,
+        old: usize,
+        new: &[u32],
+    ) -> Result<(), Error> {
+        debug_assert_eq!(place, self.find(s));
+        let Place { start, mut end } = place;
+        if new.len() > old {
+            let from = at + old;
+            let after = |end: Option<usize>| end.map_or(start, |end| end + 1);
+            let mut free = self.make_room(s, after(end), new.len() - old)?;
+            for k in from..at + new.len() {
+                if k > from {
+                    free = self.frontier_from(s, after(end), false);
+                }
+                self.open(s, k, free, end);
+                end = Some(after(end));
+            }
+        } else if let Some(end) = end {
+            for gone in 0..old - new.len() {
+                self.close(s, at + new.len(), start, end - gone);
+            }
+        }
+        for (k, &v) in new.iter().enumerate() {
+            self.dir.set(at + k, u64::from(v));
+        }
+        Ok(())
+    }
+
+    /// Adds one slot at `at` to the run of `s` that ends at `end`, creating the
+    /// run if there is none. `free` is the first free slot from `at`.
+    fn open(&mut self, s: usize, at: usize, free: usize, end: Option<usize>) {
+        self.shift_right(at, free);
+        match end {
+            None => {
+                let u = s / UNIT;
+                self.dir
+                    .set_occupied(u, self.dir.occupied(u) | 1 << (s % UNIT));
+                self.put_end(at, true);
+            }
+            Some(end) if at > end => {
+                self.put_end(end, false);
+                self.put_end(at, true);
+            }
+            Some(_) => {}
+        }
+        for u in s / UNIT + 1..=free / UNIT {
+            let o = self.dir.offset(u);
+            self.dir.set_offset(u, o.saturating_add(1));
+        }
+        self.used += 1;
+    }
+
+    /// Removes slot `at` from the run of `s`, which occupies `start..=end`.
+    fn close(&mut self, s: usize, at: usize, start: usize, end: usize) {
+        // Runs up to `last` are displaced and move left; whatever follows is
+        // either free or already at its canonical slot.
+        let last = self.frontier_from(s, end + 1, true) - 1;
+        if at == end {
+            if start == end {
+                let u = s / UNIT;
+                self.dir
+                    .set_occupied(u, self.dir.occupied(u) & !(1 << (s % UNIT)));
+            } else {
+                self.put_end(end - 1, true);
+            }
+        }
+        self.shift_left(at, last);
+        self.put_end(last, false);
+        self.lower_offsets(s / UNIT + 1, last / UNIT);
+        self.used -= 1;
+    }
+
+    /// Takes one off the offsets of units `from..=to` after their runs moved.
+    /// Saturated ones are recomputed, each from the one before it.
+    fn lower_offsets(&mut self, from: usize, to: usize) {
+        // Slot after the last run of the units before `u`, and the run ends from
+        // there on.
+        let mut known: Option<(usize, Ends)> = None;
+        for u in from..=to {
+            let stored = self.dir.offset(u);
+            if stored != SATURATED {
+                self.dir.set_offset(u, stored - 1);
+                known = None;
+                continue;
+            }
+            let (mut next, mut ends) = known.unwrap_or_else(|| {
+                let v = u - 1;
+                let next = v * UNIT + self.widen_offset(v, self.dir.offset(v));
+                (next, Ends::from(self, next))
+            });
+            let runs = self.dir.occupied(u - 1).count_ones();
+            if runs > 0 {
+                next = ends.nth(self, runs) + 1;
+            }
+            let exact = next.saturating_sub(u * UNIT);
+            self.dir
+                .set_offset(u, exact.min(usize::from(SATURATED)) as u8);
+            known = Some((next, ends));
+        }
+    }
+
+    #[inline]
+    pub fn put_end(&mut self, p: usize, on: bool) {
+        let (u, bit) = (p / UNIT, 1u64 << (p % UNIT));
+        let old = self.dir.ends(u);
+        self.dir
+            .set_ends(u, if on { old | bit } else { old & !bit });
+    }
+
+    /// Moves slots `at..free` and their end bits up by one.
+    fn shift_right(&mut self, at: usize, free: usize) {
+        let (first, last) = (at / UNIT, free / UNIT);
+        let mut u = last;
+        loop {
+            let lo = if u == first { at % UNIT } else { 0 };
+            let hi = if u == last { free % UNIT } else { UNIT - 1 };
+            let (carry, bit) = if u > first {
+                (self.dir.raw(u * UNIT - 1), self.dir.ends(u - 1) >> 63)
+            } else {
+                (0, 0)
+            };
+            self.dir.shift_up(u, lo, hi, carry);
+            let ends = self.dir.ends(u);
+            let m = mask(hi as u32 + 1) & !mask(lo as u32);
+            self.dir.set_ends(
+                u,
+                ends & !m | (ends << 1 | bit) & m & !(1 << lo) | bit << lo,
+            );
+            if u == first {
+                break;
+            }
+            u -= 1;
+        }
+    }
+
+    /// Moves slots `at+1..=last` and their end bits down by one.
+    fn shift_left(&mut self, at: usize, last: usize) {
+        for u in at / UNIT..=last / UNIT {
+            let lo = if u == at / UNIT { at % UNIT } else { 0 };
+            let hi = if u == last / UNIT {
+                last % UNIT
+            } else {
+                UNIT - 1
+            };
+            let (carry, bit) = if u < last / UNIT {
+                (self.dir.raw((u + 1) * UNIT), self.dir.ends(u + 1) & 1)
+            } else {
+                (0, 0)
+            };
+            self.dir.shift_down(u, lo, hi, carry);
+            let ends = self.dir.ends(u);
+            let m = mask(hi as u32 + 1) & !mask(lo as u32);
+            self.dir
+                .set_ends(u, ends & !m | (ends >> 1) & m & !(1 << hi) | bit << hi);
+        }
+    }
+
+    /// Visits every run in canonical order.
+    pub fn runs(&self) -> Runs<'_> {
+        Runs {
+            table: self,
+            unit: 0,
+            occupied: self.dir.occupied(0),
+            next: 0,
+            ends: Ends::from(self, 0),
+        }
+    }
+
+    /// Largest occupied canonical slot below `s`.
+    pub fn occupied_before(&self, s: usize) -> Option<usize> {
+        let mut u = s / UNIT;
+        let mut bits = if u < self.dir.units() {
+            self.dir.occupied(u) & mask((s % UNIT) as u32)
+        } else {
+            0
+        };
+        loop {
+            if bits != 0 {
+                return Some(u * UNIT + 63 - bits.leading_zeros() as usize);
+            }
+            if u == 0 {
+                return None;
+            }
+            u -= 1;
+            bits = self.dir.occupied(u);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.dir.zero();
+        self.used = 0;
+    }
+}
+
+/// Position of a run or of the hole where it belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// First slot of the run, or the slot it would start at.
+    pub start: usize,
+    /// Last slot of the run. `None` if the canonical slot is not occupied.
+    pub end: Option<usize>,
+}
+
+/// A run: canonical slot, first and last physical slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub slot: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Forward iterator over runs. Uses only the two bitmaps, not the offsets.
+pub(crate) struct Runs<'a> {
+    table: &'a Table,
+    unit: usize,
+    occupied: u64,
+    next: usize,
+    ends: Ends,
+}
+
+impl Iterator for Runs<'_> {
+    type Item = Run;
+
+    #[inline]
+    fn next(&mut self) -> Option<Run> {
+        while self.occupied == 0 {
+            self.unit += 1;
+            if self.unit >= self.table.dir.units() {
+                return None;
+            }
+            self.occupied = self.table.dir.occupied(self.unit);
+        }
+        let slot = self.unit * UNIT + self.occupied.trailing_zeros() as usize;
+        self.occupied &= self.occupied - 1;
+        let start = slot.max(self.next);
+        let end = self.ends.nth(self.table, 1);
+        self.next = end + 1;
+        Some(Run { slot, start, end })
+    }
+}
+
+/// Visits run ends upwards, reading each word once.
+struct Ends {
+    unit: usize,
+    bits: u64,
+}
+
+impl Ends {
+    /// Starts at physical slot `from`. If a run ends at or after it, some later
+    /// call finds it.
+    #[inline]
+    fn from(table: &Table, from: usize) -> Self {
+        let unit = from / UNIT;
+        let bits = if unit < table.dir.units() {
+            table.dir.ends(unit) & !mask((from % UNIT) as u32)
+        } else {
+            0
+        };
+        Self { unit, bits }
+    }
+
+    /// Skips to and returns the `n`-th next run end, `n >= 1`. It must exist.
+    #[inline]
+    fn nth(&mut self, table: &Table, mut n: u32) -> usize {
+        loop {
+            let here = self.bits.count_ones();
+            if n <= here {
+                break;
+            }
+            n -= here;
+            self.unit += 1;
+            self.bits = table.dir.ends(self.unit);
+        }
+        let lane = if n == 1 {
+            self.bits.trailing_zeros()
+        } else {
+            select(self.bits, n - 1)
+        };
+        self.bits &= !mask(lane + 1);
+        self.unit * UNIT + lane as usize
+    }
+}
+
+#[cfg(test)]
+mod tests;

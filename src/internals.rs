@@ -1,0 +1,59 @@
+//! Unstable hooks for this crate's own benchmarks and experiments.
+//!
+//! Exempt from semantic versioning. Enabled by the `internals` feature.
+
+use crate::codec::payload_bits;
+use crate::runs::Entries;
+use crate::{Error, ZenoFilter};
+
+/// Removes voids from every quotient they cover at once instead of deferring
+/// the work to the next doubling. Set before the first delete.
+pub fn set_eager_deletes(filter: &mut ZenoFilter, on: bool) {
+    filter.eager_deletes = on;
+}
+
+/// One growth step that builds a complete second table.
+///
+/// # Errors
+///
+/// As [`ZenoFilter::grow_one`].
+pub fn grow_out_of_place(filter: &mut ZenoFilter) -> Result<(), Error> {
+    filter.grow_out_of_place()
+}
+
+/// Whether the next insert would have to grow first.
+#[must_use]
+pub fn is_loaded(filter: &ZenoFilter) -> bool {
+    filter.is_loaded()
+}
+
+/// Canonical slot, first slot and raw slot contents of every run, ascending.
+#[must_use]
+pub fn runs(filter: &ZenoFilter) -> Vec<(usize, usize, Vec<u64>)> {
+    let table = filter.table();
+    table
+        .runs()
+        .map(|r| {
+            let slots = (r.start..=r.end).map(|p| table.get(p)).collect();
+            (r.slot, r.start, slots)
+        })
+        .collect()
+}
+
+/// Copies stored per number of remembered digest bits: index 0 counts voids,
+/// index `m` entries with `m` bits left. Settles nothing, so deferred deletes
+/// still count.
+#[must_use]
+pub fn remembered_bits(filter: &ZenoFilter) -> [u64; 33] {
+    let table = filter.table();
+    let mut out = [0; 33];
+    let mut stored = 0;
+    for run in table.runs() {
+        for e in Entries::new(table, run.start, run.end) {
+            out[payload_bits(e.code, table.w()) as usize] += e.count;
+            stored += e.count;
+        }
+    }
+    out[0] = filter.len().saturating_sub(stored);
+    out
+}

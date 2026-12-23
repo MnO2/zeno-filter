@@ -1,0 +1,222 @@
+# Benchmark results
+
+Apple M4 Pro (12 cores, 24 GB), macOS 27.0.1, Rust 1.97, 22 December 2026, source id
+`src-683adf2491aa`. Other programs were running: the load average was 11 to 16 on
+12 cores. The licence was added to `Cargo.toml` afterwards, which changes the source id but
+no code.
+
+**In short**
+
+- Growth in place needs almost no extra memory. Building a new table needs 52–95 %
+  more at the peak and takes about twice as long per step.
+- Two steps per doubling is the best compromise here: 29 % less peak memory than one
+  step for 17 % more time, and the shortest longest pause.
+- More steps than two save memory, not time. They do **not** make pauses shorter.
+- If you know the final size, a table of that size is faster and far more precise. If
+  you only insert and memory does not matter, a Bloom filter inserts faster.
+- No key was missed in any completed run. The published C++ filter crashed in every
+  run with eight steps per doubling.
+
+## What was measured
+
+Every measurement is its own process of `benches/growth` (or `benches/official.cpp`
+for the published C++ filter). Keys are generated before the clock starts. A run
+counts only if no inserted key was missed; failed runs are listed below.
+
+| Name | What it is |
+|---|---|
+| zeno r=1, 2, 4, 8 | this crate, that many growth steps per doubling, 16-bit slots |
+| copy r=1 | same table, but each growth step builds a new table and then frees the old one |
+| official r=1, 2, 4, 8 | the published C++ filter, commit `ce10422`, same slot width |
+| static | this crate, created large enough for all keys, so it never grows |
+| bloom | a scalable Bloom filter written for this comparison, target rate 0.03 % |
+
+- **Load threshold** 90 %. Growing filters start with 2^8 slots, 2^12 in the 2^24-key runs.
+- **Workloads:** *uniform* inserts only; *mixed* adds one query per insert, half of
+  them for absent keys; *churn* removes a random present key after every second
+  insert; *repeat* takes every fifth insert from 64 hot keys; *skew* puts half of all
+  digests into one sixteenth of the range.
+- **Time** is CPU time of the measuring thread per operation, unless a table says
+  wall time. It is much less sensitive to other programs than wall time, but not
+  immune: caches, memory bandwidth and clock speed are shared.
+- **Hashing:** the published filter hashes keys itself. In the *uniform* tables all
+  competitors therefore hash with the same MurmurHash64A. The other workloads
+  use finished digests.
+- **Compilers:** cargo's release settings without extra flags; the C++ filter with
+  `-O3 -mcpu=native`.
+- **Seven trials** with seeds 7, 42 and 2026; the order of competitors rotates.
+  Tables show the median and the interquartile range. Ratios are paired by trial
+  and carry a bootstrap 95 % interval.
+- **Memory** comes from an allocator that counts live and peak bytes, so short
+  peaks inside a growth step are included.
+
+## Growing to 2^20 keys
+
+Inserts only, 16-bit slots, starting from 2^8 slots. Time includes growth and hashing.
+
+| | ns per insert | longest step, ms | hit, ns | miss, ns | peak bits/key | final bits/key | false positives |
+|---|---|---|---|---|---|---|---|
+| zeno r=1 | 159 | 34 | 44 | 28 | 47.4 | 36.7 | 0.019 % |
+| zeno r=2 | 185 | 23 | 52 | 36 | 33.5 | 26.0 | 0.026 % |
+| zeno r=4 | 251 | 26 | 51 | 35 | 28.2 | 21.9 | 0.030 % |
+| zeno r=8 | 377 | 28 | 51 | 35 | 25.9 | 21.9 | 0.033 % |
+| copy r=1 | 210 | 61 | 45 | 27 | 71.1 | 36.7 | not measured |
+| official r=1 | 297 | 106 | 44 | 22 | 50.8 | 40.4 | 0.021 % |
+| official r=2 | 453 | 92 | 61 | 42 | 35.6 | 28.6 | 0.027 % |
+| official r=4 | 754 | 101 | 63 | 43 | 30.1 | 24.1 | 0.032 % |
+| official r=8 | crashed | | | | | | |
+| static, 16 bits | 61 | none | 42 | 26 | 36.7 | 36.7 | 0.0015 % |
+| static, 13 bits | not timed | | | | 30.6 | 30.6 | 0.012 % |
+| bloom | 34 | none | 46 | 139 | 68.4 | 68.4 | 0.036 % |
+
+Peak bits per key is the maximum over all growth steps that end with at least 2^14
+slots. It is higher than the final value because a filter is largest, relative to its
+keys, right after a step.
+
+![Peak bits per key while growing](plots/growth-memory.svg)
+
+The measured slots per key right after a step, 2.222, 1.571, 1.400, 1.321 and 1.212
+for r=1, 2, 3, 4 and 8, equal the ideal `2^(1/r) / 0.9`.
+
+## Growing to 2^24 keys
+
+Starting from 2^12 slots, median of seven trials, CPU time.
+
+| | ns per insert | without growth | longest step, ms | hit, ns | miss, ns | remove, ns |
+|---|---|---|---|---|---|---|
+| zeno r=1 | 192 | 128 | 537 | 93 | 61 | 171 |
+| zeno r=2 | 233 | 159 | 361 | 121 | 86 | 193 |
+| zeno r=4 | 299 | 181 | 409 | 118 | 86 | 223 |
+| zeno r=8 | 435 | 216 | 439 | 116 | 80 | 229 |
+| copy r=1 | 270 | 154 | 967 | 95 | 63 | 179 |
+| static | 150 | 150 | none | 92 | 61 | 173 |
+
+![Peak memory against the longest pause](plots/peak-pause.svg)
+
+**Every step rewrites the whole table**, however little it adds. That is why the pause
+follows the number of keys, not the number of steps. Between steps an insert is
+quick: with 2^22 keys the 99.9th percentile was 0.8–1.0 µs of wall time for every r,
+the worst insert 90–135 ms, and 242 ms for the copying table.
+
+## Which number of steps
+
+| What matters most | Best r | Evidence at 2^20 keys |
+|---|---|---|
+| Total time, any workload | 1 | 0.51–0.66 of the time of r=4 for uniform, mixed, churn and repeat |
+| Shortest longest pause | 2 | 23 ms against 34, 26 and 28; the same order for uniform, mixed and churn |
+| Lowest peak memory | 8 | 25.9 bits per key |
+| A balance | 2 or 4 | see the steps below |
+
+- from 1 to 2: 17 % more time, 29 % less peak memory
+- from 2 to 4: 36 % more time, 16 % less peak memory
+- from 4 to 8: 50 % more time, 8 % less peak memory
+
+With many repeated keys (*repeat*) the filter grows later and the longest pause was
+shortest for r=8, 14 ms against 17, 23 and 26. Where the final size falls between two
+steps probably decides that, not the step count itself.
+
+The load threshold moves peak memory as well. With r=4 it was 33.9, 29.9, 28.2 and
+26.7 bits per key at 75, 85, 90 and 95 %, without a clear effect on lookups.
+
+## False positives and memory
+
+2^20 keys, r=2, starting from 2^8 slots, median of three seeds. The raw data has the
+95 % interval of every run.
+
+| Slot bits at the start | fixed: rate | fixed: bits/key | widening: rate | widening: bits/key |
+|---|---|---|---|---|
+| 4 | 57 % | 17.6 | 20 % | 17.5 |
+| 8 | 6.5 % | 14.6 | 1.4 % | 23.2 |
+| 12 | 0.42 % | 20.3 | 0.088 % | 28.9 |
+| 16 | 0.026 % | 26.0 | 0.0056 % | 34.6 |
+
+![False positives against memory](plots/rate-memory.svg)
+
+Four fixed bits are a stress test, not a sensible choice: after a few doublings old
+entries have no bits left, match everything at their position and take up extra slots.
+That is why four bits need more memory than eight.
+
+Widening costs a little memory during a step because one block exists twice: 2.5 % at
+the peak, against 51–87 % for building a new table.
+
+## Directory
+
+Block pointers and one random access, 16-bit slots.
+
+| Slots | geometric blocks (this crate) | 4 KiB pages | one block per 64 slots |
+|---|---|---|---|
+| 2^18 | 2.0 kB, 2.1 ns | 2.4 kB, 2.6 ns | 67 kB, 8.4 ns |
+| 2^22 | 8.2 kB, 2.8 ns | 38 kB, 9.0 ns | 1.1 MB, 14 ns |
+| 2^26 | 33 kB, 15 ns | 600 kB, 33 ns | 17 MB, 58 ns |
+
+![Directory size](plots/directory.svg)
+
+At 2^16 slots, pages have the smaller directory. The geometric layout left 111 kB
+unused at 2^26 slots, less than 0.1 % of the table.
+
+## Removing old entries
+
+1,024 keys, r=1, worn down by eight doublings; then three quarters are removed and the
+table doubles once more. Wall time; the clock ticks every 42 ns. *Eager* settles every
+removal at once, this crate settles them at the next doubling.
+
+| Slot bits, order | median remove, ns | slowest remove, ns | next doubling, ms | false positives until then |
+|---|---|---|---|---|
+| 4, random: this crate | 42 | 667 | 3.09 | 5.9 % |
+| 4, random: eager | 1375 | 5500 | 0.80 | 1.6 % |
+| 4, shared prefixes: this crate | 83 | 1375 | 0.67 | 0.40 % |
+| 4, shared prefixes: eager | 1542 | 3834 | 0.31 | 0.39 % |
+| 8, random: this crate | 83 | 417 | 0.42 | 0.25 % |
+| 8, random: eager | 125 | 1042 | 0.20 | 0.10 % |
+
+Removing is quicker, the next doubling takes up to four times as long, and until then
+more absent keys test positive. Afterwards both variants are identical.
+
+## Where this crate loses
+
+- **Bloom filter, inserts only.** 34 ns per insert against 159–377 ns, with similar
+  hits. It pays with 1.9–3.1 times the memory, four to five times slower misses and no
+  removal.
+- **Known final size.** A static table took 61 ns per insert against 159–377 ns, and with
+  16-bit slots its false-positive rate was 13–22 times lower.
+- **Skewed digests.** Per insert 0.7 µs at 4,096 keys, 2.2 µs at 16,384 and 8.1 µs at
+  65,536; a removal took 21 µs there. Answers stay correct.
+- **Misses against the published filter with r=1.** 28 ns against 22 ns.
+
+## Failed runs
+
+**Published filter, r=8:** all 15 runs ended with a failed internal assertion, such as
+`t >= 0` in `find_first_empty_slot`, or a segmentation fault. In the run that logs each step, the last
+growth before the crash was the seventh, after 406 inserts. The cause was not
+investigated, and this machine uses the scalar fallback instead of the x86 code the
+filter was written for.
+
+## Not measured
+
+- **Linux and x86-64.** All numbers come from one Apple Silicon machine. The C++
+  filter uses its scalar fallback there, not its x86 vector code, so its times say
+  little about x86.
+- **Aleph Filter and InfiniFilter.** No usable implementation was at hand. Eager
+  removal, the copying table, a scalable Bloom filter and a table of known size
+  stand in for them.
+- **Concurrency and storage engines** (experiments E6 and E8 of the plan).
+- **Virtual memory remapping** as used by the published filter on Linux.
+- **Cache misses.** macOS needs extra privileges for the counters.
+- **Resident memory over time.** Only the peak of the whole process is in the raw
+  data, and it includes the prepared keys.
+
+## Reproducing
+
+```bash
+python3 scripts/bench.py all
+```
+
+writes `results/<source id>/<experiment>/` with every raw number, the machine
+description and a `reproduce.sh`. The source id is a hash of the Rust sources and
+benchmarks. Then
+
+```bash
+python3 scripts/plots.py results/<source id>
+```
+
+redraws the figures.

@@ -1,0 +1,142 @@
+"""Applies known mistakes one at a time and demands that the tests notice.
+
+    python3 scripts/mutants.py            all mutants, two at a time
+    python3 scripts/mutants.py NAME...    only these
+    JOBS=4 python3 scripts/mutants.py
+
+Works on copies in a temporary directory. Exits with an error if a mutant
+survives, does not compile, or no longer applies.
+"""
+import os, queue, re, shutil, subprocess, sys, tempfile, threading
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+
+FORWARD = '''
+    if new.q == old.q {
+        // Runs move up, lowest first, straight over the ones not yet read.
+        let (mut next, mut moved) = (0, Vec::new());
+        for r in table.runs().collect::<Vec<_>>() {
+            let s = new.slot_of(old.quotient_at(r.slot as u64).unwrap()) as usize;
+            let start = s.max(next);
+            for k in 0..=r.end - r.start {
+                let v = table.dir.raw(r.start + k);
+                table.dir.set(start + k, v);
+            }
+            next = start + r.end - r.start + 1;
+            moved.push((s, next));
+        }
+        for u in 0..table.dir.units() {
+            let (mut occupied, mut ends, mut reach) = (0, 0, 0);
+            for &(s, next) in &moved {
+                occupied |= u64::from(s / UNIT == u) << (s % UNIT);
+                ends |= u64::from((next - 1) / UNIT == u) << ((next - 1) % UNIT);
+                if s < u * UNIT {
+                    reach = next.saturating_sub(u * UNIT);
+                }
+            }
+            table.dir.set_occupied(u, occupied);
+            table.dir.set_ends(u, ends);
+            table.dir.set_offset(u, reach.min(255) as u8);
+        }
+        table.used = plan.used as u64;
+        return;
+    }
+'''
+
+# name: (file, text that occurs once, replacement)
+MUTANTS = {
+    # Required by docs/04-validation.md.
+    "skip-void-child": ("codec.rs", "mark.inside = self.inside;",
+                        "mark.inside = if child == 0 { self.inside } else { 0 };"),
+    "shortest-fingerprint": ("runs.rs", "it.find(|e| covers(e.code, fresh, w))",
+                             "it.by_ref().filter(|e| covers(e.code, fresh, w)).last()"),
+    "offset-truncation": ("table.rs", "if stored == SATURATED {", "if false && stored == SATURATED {"),
+    "one-bit-less": ("codec.rs", "Split::Entry(child, make_code(code, m - 1, to))",
+                     "Split::Entry(child, make_code(code, m, to))"),
+    "early-width": ("geometry.rs", "            g.e += 1;\n",
+                    "            g.e += 1;\n            if g.e + 1 == g.r && self.regime == Regime::Widening {\n"
+                    "                g.w = self.w0 + 2 * (u32::from(g.p) + 2).ilog2() as u8;\n            }\n"),
+    "skip-slot-zero": ("growth.rs", "for u in (0..table.dir.units()).rev() {\n        let mut occupied = table.dir.occupied(u);",
+                       "for u in (0..table.dir.units()).rev() {\n        let mut occupied = table.dir.occupied(u) & !u64::from(u == 0);"),
+    "forward-move": ("growth.rs", "plan: &Plan) {\n    // Use spare slots", "plan: &Plan) {" + FORWARD + "    // Use spare slots"),
+    # Other places where one slip loses a digest or a slot.
+    "forget-new-void": ("codec.rs", "mark.ends = self.singles;", "mark.ends = 0;"),
+    "swap-outer-child": ("codec.rs", "let outer = usize::from(odd);", "let outer = usize::from(!odd);"),
+    "drop-end-directly": ("codec.rs", "            self.drops += 1;\n", "            self.ends -= 1;\n"),
+    "inside-before-end": ("codec.rs", "        if self.ends > self.drops {\n            self.drops += 1;\n        } else if self.inside > 0 {\n            self.inside -= 1;\n",
+                          "        if self.inside > 0 {\n            self.inside -= 1;\n        } else if self.ends > self.drops {\n            self.drops += 1;\n"),
+    "no-clean-up": ("filter.rs", "        if self.deferred > 0 {\n", "        if self.deferred > u64::MAX - 1 {\n"),
+    "plan-without-lead": ("growth.rs", "    p.top = next.max(p.used + lead);\n    p.clear_top = p.top.max(p.used + clear);",
+                          "    p.top = next.max(p.used);\n    p.clear_top = p.top;\n    let _ = (lead, clear);"),
+    "offset-off-by-one": ("growth.rs", "let reach = usize::saturating_sub(next, u * UNIT);",
+                          "let reach = usize::saturating_sub(next, u * UNIT + 1);"),
+    "stale-offset": ("table.rs", "known = Some((next, ends));", "known = Some((next + 1, ends));"),
+    "keep-partial-blocks": ("growth.rs", "                    table.dir.truncate(before);\n", ""),
+    "miscount-digits": ("codec.rs", "(64 - v.leading_zeros()).div_ceil(w)", "(64 - v.leading_zeros()) / w + 1"),
+}
+
+def copy(to):
+    shutil.rmtree(to, ignore_errors=True)
+    to.mkdir(parents=True)
+    for name in ("src", "tests", "harness"):
+        shutil.copytree(root / name, to / name)
+    shutil.copytree(root / "lean" / "vectors", to / "lean" / "vectors")
+    for name in ("Cargo.toml", "Cargo.lock", "README.md"):
+        shutil.copy(root / name, to / name)
+    if (root / "benches").exists():
+        shutil.copytree(root / "benches", to / "benches")
+
+def cargo(where, target, *args):
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS="2", RUST_TEST_THREADS="2")
+    cmd = ["cargo", "test", "--offline", "--all-features", "--lib", "--tests", *args]
+    try:
+        p = subprocess.run(cmd, cwd=where, env=env, capture_output=True, text=True, timeout=300)
+        return p.returncode, p.stdout + p.stderr
+    except subprocess.TimeoutExpired:
+        return -1, ""
+
+def check(name, where, target):
+    copy(where)
+    if name != "unchanged":
+        file, old, new = MUTANTS[name]
+        path = where / "src" / file
+        text = path.read_text()
+        if text.count(old) != 1:
+            return False, f"applies {text.count(old)} times"
+        path.write_text(text.replace(old, new))
+    code, out = cargo(where, target, "--no-run")
+    if code:
+        return False, "does not compile\n" + out[-1500:]
+    code, out = cargo(where, target, "--no-fail-fast")
+    if name == "unchanged":
+        return code == 0, "passes" if code == 0 else out[-3000:]
+    if code == -1:
+        return True, "never finishes"
+    failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
+    return code != 0, f"{len(failed)} tests fail: " + ", ".join(failed) if code else "SURVIVED"
+
+def main():
+    names = sys.argv[1:] or ["unchanged", *MUTANTS]
+    todo, results = queue.Queue(), {}
+    for name in names:
+        todo.put(name)
+    with tempfile.TemporaryDirectory() as tmp:
+        def work(k):
+            while True:
+                try:
+                    name = todo.get_nowait()
+                except queue.Empty:
+                    return
+                results[name] = check(name, Path(tmp) / f"crate{k}", Path(tmp) / f"target{k}")
+                print(f"{'ok  ' if results[name][0] else 'FAIL'} {name}: {results[name][1]}", flush=True)
+        workers = [threading.Thread(target=work, args=(k,)) for k in range(int(os.environ.get("JOBS", 2)))]
+        for t in workers:
+            t.start()
+        for t in workers:
+            t.join()
+    if len(results) != len(names) or not all(ok for ok, _ in results.values()):
+        raise SystemExit("a mutant survived or did not run")
+    print(f"{len(names)} runs as expected")
+
+main()
