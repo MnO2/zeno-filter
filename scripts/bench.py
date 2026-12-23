@@ -3,6 +3,7 @@
     python3 scripts/bench.py smoke            a few seconds, checks the plumbing
     python3 scripts/bench.py memory fpr       independent of machine load, runs in parallel
     python3 scripts/bench.py timing           one process at a time, wants a quiet machine
+    python3 scripts/bench.py narrow           timing with 4 to 16 slot bits, about a minute
     python3 scripts/bench.py large            timing with 2^24 keys, several minutes
     python3 scripts/bench.py all
 
@@ -10,6 +11,9 @@ Each case ends up in results/<source id>/<case>/ with manifest.json, raw.csv,
 growth.csv, summary.md and reproduce.sh. Every measurement is its own process;
 timed cases visit the competitors in a different order in every trial. The
 driver itself is documented in benches/growth/main.rs.
+
+Ends with an error if a run of this crate failed, lost a key or did not check.
+Failures of the published C++ filter are only listed.
 """
 import csv, hashlib, json, math, os, platform, random, shutil, statistics, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -115,10 +119,17 @@ def groups(rows, *keys):
         out.setdefault(tuple(r.get(k, "") for k in keys), []).append(r)
     return out
 
-def failures(rows):
-    bad = [r for r in rows if r["status"] != 0 or any(int(x) for x in str(r.get("fn") or 0).split("/"))]
+def missed(row):
+    return sum(int(x) for x in str(row.get("fn") or 0).split("/"))
+
+def failures(runs, growths):
+    """Records of runs that crashed, denied a present key or never looked."""
+    unchecked = lambda r: "fn" not in r and r["pass_"] != "directory"
+    return [r for r in runs if r["status"] != 0 or missed(r) or unchecked(r)] + [g for g in growths if missed(g)]
+
+def failure_list(bad):
     return "" if not bad else "\nFailed runs:\n\n" + "".join(
-        f"- {label(r)} n={r.get('n')} seed={r['seed']}: exit {r['status']}, false negatives {r.get('fn', 'not reached')}\n" for r in bad)
+        f"- {label(r)} n={r.get('n')} seed={r['seed']}: exit {r['status']}, false negatives {r.get('fn', 'not counted')}\n" for r in bad)
 
 def throughput_summary(runs, _):
     out = ""
@@ -158,6 +169,14 @@ def steps_summary(_, growths):
     return ("\nOnly steps that end with at least 2^14 slots enter the maxima. Query columns are CPU ns around the last step.\n\n"
             + table(["", "growths", "extra peak during growth", "peak bits/key", "mean N/len after growth", "moved slots/insert",
                      "hit before", "miss before", "hit after", "miss after"], out))
+
+def narrow_summary(_, growths):
+    late = [g for g in growths if g["status"] == 0 and int(g["slots_before"]) >= 1 << 14]
+    by = groups(late, "r", "w0", "regime", "slots_before")
+    return ("\nRight before a growth step, when the table is fullest. CPU ns, median over seeds; inserts since the step before.\n\n"
+            + table(["", "slots", "keys", "longest cluster", "insert", "hit", "miss"],
+                    [[label(v[0]), k[-1], *(f"{median(v, c):.0f}" for c in ("inserted", "cluster_before", "insert_cpu", "pos_before", "neg_before"))]
+                     for k, v in by.items()]))
 
 def fpr_summary(runs, _):
     last = {}
@@ -228,6 +247,11 @@ def cases(suite):
         yield "e7-latency", pairs([("latency", dict(impl=i, r=r, n=m4)) for i, r in
                                    (("zeno", 1), ("zeno", 2), ("zeno", 4), ("zeno", 8), ("copy", 1))]), latency_summary, False
         yield "skew", pairs([("throughput", dict(impl="zeno", r=4, n=n, workload="skew")) for n in (4096, 16384, 65536)]), throughput_summary, False
+    if suite in ("narrow", "all"):
+        # Slots of 4 bits need seconds per 2^20 keys, that is the point here.
+        yield "narrow", [job("steps", seed=s, impl="zeno", r=r, w0=w, regime=g, n=n, probes=100000) for s in SEEDS for r, w, g, n in (
+            (1, 4, "fixed", m1), (4, 4, "fixed", m1), (1, 4, "widening", m4), (1, 8, "fixed", m4), (4, 8, "fixed", m4),
+            (1, 8, "widening", m4), (1, 12, "fixed", m4), (1, 16, "fixed", m4))], narrow_summary, False
     if suite in ("large", "all"):
         yield "e7-large", pairs([("throughput", dict(impl=i, r=r, q0=12, n=1 << 24, workload="uniform")) for i, r in
                                  (("zeno", 1), ("zeno", 2), ("zeno", 4), ("zeno", 8), ("copy", 1), ("static", 1))]), throughput_summary, False
@@ -251,7 +275,7 @@ def command(*cmd):
         return ""
 
 def main():
-    suites = sys.argv[1:] or ["smoke"]
+    suites, broken = sys.argv[1:] or ["smoke"], 0
     ident = source_id()
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
@@ -265,6 +289,8 @@ def main():
                 with ThreadPoolExecutor(4 if parallel else 1) as pool:
                     done = list(pool.map(lambda j: execute(tmp, j), jobs))
                 runs, growths = [r for a, _ in done for r in a], [g for _, b in done for g in b]
+                bad = failures(runs, growths)
+                broken += sum(r.get("impl") != "official" for r in bad)
                 out = root / "results" / ident / name
                 out.mkdir(parents=True, exist_ok=True)
                 write_csv(out / "raw.csv", runs)
@@ -280,10 +306,13 @@ def main():
                     jobs=[dict(pass_=j["pass_"], trial=j["trial"], seed=j["seed"], **j["args"]) for j in jobs])
                 (out / "manifest.json").write_text(json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
                 (out / "summary.md").write_text(f"# {name}\n\nLoad average {load[0]:.0f} on {os.cpu_count()} cores at the start.\n"
-                                                + summary(runs, growths) + failures(runs))
+                                                + summary(runs, growths) + failure_list(bad))
                 (out / "reproduce.sh").write_text(f"#!/bin/sh\n# Sources must hash to {ident}.\nset -eu\ncd \"$(dirname \"$0\")/../../..\"\n"
                                                   f"python3 scripts/bench.py {suite}\n")
                 (out / "reproduce.sh").chmod(0o755)
-                print(f"{name}: {len(jobs)} runs in {time.time() - began:.0f} s, load {load[0]:.0f}", flush=True)
+                print(f"{name}: {len(jobs)} runs in {time.time() - began:.0f} s, load {load[0]:.0f}, {len(bad)} failed", flush=True)
+    if broken:
+        raise SystemExit(f"{broken} records of this crate failed, see the summaries")
 
-main()
+if __name__ == "__main__":
+    main()

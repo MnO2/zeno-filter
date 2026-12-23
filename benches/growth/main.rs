@@ -1,6 +1,9 @@
 //! Benchmark driver. One process measures one configuration in one pass and
 //! prints `key=value` records; `scripts/bench.py` runs the experiments.
 //!
+//! Every pass looks up all keys that must be present, outside the timed parts,
+//! and the process ends with status 3 if one is missing.
+//!
 //! Without a pass name it runs every pass on a small input and only checks the
 //! answers, which is what `cargo bench --features internals` does.
 
@@ -129,6 +132,14 @@ fn per(total: u64, n: usize) -> f64 {
     total as f64 / n.max(1) as f64
 }
 
+/// Exit status of a run that lost a key, as in `benches/official.cpp`.
+const LOST_KEYS: i32 = 3;
+
+/// How many of `keys` the filter denies although they are present.
+fn lost(f: &dyn Filter, keys: impl Iterator<Item = u64>) -> u64 {
+    keys.filter(|&h| !f.contains(h)).count() as u64
+}
+
 /// Queries `keys`; returns wall and CPU nanoseconds per query and the positives.
 fn probe(f: &dyn Filter, keys: &[u64]) -> (f64, f64, u64) {
     let (wall, cpu) = (wall_ns(), cpu_ns());
@@ -169,7 +180,7 @@ struct Step {
 }
 
 /// Total time of a workload with its growth steps, then queries and removes.
-fn throughput(a: &Args) {
+fn throughput(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 16), stream(a));
     let kind = a.text("workload", "uniform");
     let (ops, mut live) = trace(&kind, &keys, n);
@@ -221,8 +232,10 @@ fn throughput(a: &Args) {
     let (pos, pos_cpu, hits) = probe(&*f, &present);
     let (neg, neg_cpu, fp) = probe(&*f, &absent);
     let (mut del, mut del_cpu) = (f64::NAN, f64::NAN);
-    if f.can_remove() {
-        let gone = &present[..some / 4];
+    let cluster = f.longest_cluster();
+    let removed = if f.can_remove() { some / 4 } else { 0 };
+    if removed > 0 {
+        let gone = &present[..removed];
         let (w, c) = (wall_ns(), cpu_ns());
         for &h in gone {
             f.remove(h);
@@ -230,6 +243,10 @@ fn throughput(a: &Args) {
         del_cpu = per(cpu_ns() - c, gone.len());
         del = per(wall_ns() - w, gone.len());
     }
+    let rss_peak = peak_rss();
+    // The probe covers the first million keys, this the others, and both that
+    // removing took nothing else away.
+    let missing = some as u64 - hits + lost(&*f, live[removed..].iter().map(|&k| hash(k)));
     let grow: u64 = steps.iter().sum();
     let row = fields! {
         trace: format!("{digest:016x}"), ops: ops.len(), len: info.len, slots: info.slots,
@@ -239,15 +256,17 @@ fn throughput(a: &Args) {
         grow_ns: per(grow, ops.len()), growths: steps.len(),
         worst_grow_ns: steps.iter().max().unwrap_or(&0), worst_grow_cpu: worst_cpu, pos_ns: pos, pos_cpu: pos_cpu,
         neg_ns: neg, neg_cpu: neg_cpu, del_ns: del, del_cpu: del_cpu,
-        fn: some as u64 - hits, fp: fp, negatives: some, relocations: info.moved,
-        rss_peak: peak_rss(),
+        fn: missing, fp: fp, negatives: some, relocations: info.moved,
+        cluster: cluster, rss_peak: rss_peak,
     };
     record("run", &row);
+    missing
 }
 
-/// One line per growth step: sizes, heap peak, moved slots, and optionally
-/// query times right before and after.
-fn steps(a: &Args) {
+/// One line per growth step: sizes, heap peak, moved slots, the time of one
+/// insert since the step before, and optionally query times right before and
+/// after.
+fn steps(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 16), stream(a));
     let probes = a.number("probes", 0);
     let mut f = make(a);
@@ -255,8 +274,12 @@ fn steps(a: &Args) {
     let mut present = Vec::with_capacity(probes as usize);
     // Taken last, so that the probe keys do not count as filter memory.
     let base = heap::live() as i64 - f.info().bytes as i64;
+    let mut missing = 0;
+    let (mut since, mut started) = (0, cpu_ns());
     for i in 0..n {
         if f.is_due() {
+            let insert = per(cpu_ns() - started, (i - since) as usize);
+            let cluster = f.longest_cluster();
             let mut before = [f64::NAN; 2];
             let mut missed = 0;
             if probes > 0 {
@@ -283,21 +306,25 @@ fn steps(a: &Args) {
                     heap_peak: s.heap_peak as i64 - base, peak_extra: s.heap_peak - top,
                     dir_bytes: after.dir_bytes, scratch_peak: after.scratch,
                     relocations: after.moved - s.before.moved, grow_ns: s.wall, grow_cpu: s.cpu,
-                    pos_before: before[0], neg_before: before[1], pos_after: then[0],
+                    cluster_before: cluster, insert_cpu: insert, pos_before: before[0], neg_before: before[1], pos_after: then[0],
                     neg_after: then[1], fn: missed,
                 };
                 record("growth", &row);
             });
+            missing += missed;
+            (since, started) = (i, cpu_ns());
         }
         f.insert(keys.present(i));
     }
     let info = f.info();
+    missing += lost(&*f, (0..n).map(|i| keys.present(i)));
     let row = fields! {
         len: info.len, slots: info.slots, used: info.used, bytes: info.bytes,
         dir_bytes: info.dir_bytes, relocations: info.moved, period: info.period,
-        epoch: info.epoch, rss_peak: peak_rss(),
+        epoch: info.epoch, fn: missing, rss_peak: peak_rss(),
     };
     record("run", &row);
+    missing
 }
 
 /// Wilson interval for `hits` out of `n` at 95%.
@@ -312,7 +339,7 @@ fn wilson(hits: u64, n: u64) -> (f64, f64) {
 
 /// False positives, false negatives per cohort and remembered bits, at the end
 /// of every period and at the end of the run.
-fn fpr(a: &Args) {
+fn fpr(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 16), stream(a));
     let negatives = a.number("negatives", 1 << 20);
     let mut f = make(a);
@@ -323,15 +350,15 @@ fn fpr(a: &Args) {
             .filter(|&i| f.contains(keys.absent(i)))
             .count() as u64;
         // Every key, reported by the period it was inserted in.
-        let missed: Vec<String> = born
+        let missed: Vec<u64> = born
             .iter()
             .enumerate()
             .map(|(k, &from)| {
                 let to = born.get(k + 1).copied().unwrap_or(inserted);
-                let lost = (from..to).filter(|&i| !f.contains(keys.present(i)));
-                lost.count().to_string()
+                lost(f, (from..to).map(|i| keys.present(i)))
             })
             .collect();
+        let shown: Vec<String> = missed.iter().map(u64::to_string).collect();
         let (low, high) = wilson(fp, negatives);
         let bits: Vec<String> = f.remembered().iter().map(u64::to_string).collect();
         let row = fields! {
@@ -339,15 +366,17 @@ fn fpr(a: &Args) {
             q: info.q, w: info.w, slots: info.slots, used: info.used, bytes: info.bytes,
             bits_per_key: 8.0 * info.bytes as f64 / info.len.max(1) as f64,
             fp: fp, negatives: negatives, fpr: fp as f64 / negatives as f64,
-            fpr_low: low, fpr_high: high, fn: missed.join("/"), remembered: bits.join("/"),
+            fpr_low: low, fpr_high: high, fn: shown.join("/"), remembered: bits.join("/"),
         };
         record("run", &row);
+        missed.iter().sum::<u64>()
     };
+    let mut missing = 0;
     for i in 0..n {
         while f.is_due() {
             let period = f.info().period;
             if f.last_step_of_period() {
-                measure(&*f, i, &born);
+                missing += measure(&*f, i, &born);
             }
             f.grow();
             if f.info().period != period {
@@ -356,11 +385,11 @@ fn fpr(a: &Args) {
         }
         f.insert(keys.present(i));
     }
-    measure(&*f, n, &born);
+    missing + measure(&*f, n, &born)
 }
 
 /// Time of every single insert, growth included.
-fn latency(a: &Args) {
+fn latency(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 16), stream(a));
     let mut f = make(a);
     let mut plain: Vec<u32> = Vec::with_capacity(n as usize);
@@ -385,17 +414,19 @@ fn latency(a: &Args) {
     all.sort_unstable();
     plain.sort_unstable();
     let at = |permille: usize| all[(all.len() - 1) * permille / 1000];
+    let missing = lost(&*f, (0..n).map(|i| keys.present(i)));
     let row = fields! {
         len: f.info().len, p50: at(500), p95: at(950), p99: at(990), p999: at(999),
         worst: all[all.len() - 1], plain_p50: plain[plain.len() / 2],
         plain_p999: plain[(plain.len() - 1) * 999 / 1000], growths: all.len() - plain.len(),
-        clock_ns: clock::resolution(),
+        fn: missing, clock_ns: clock::resolution(),
     };
     record("run", &row);
+    missing
 }
 
 /// Old entries worn down to voids, then removed in different orders.
-fn voids(a: &Args) {
+fn voids(a: &Args) -> u64 {
     let (n, keys) = (a.number("n", 1 << 10), stream(a));
     let periods = a.number("periods", 8);
     let order = a.text("order", "reverse");
@@ -430,12 +461,12 @@ fn voids(a: &Args) {
         each.push(wall_ns() - t);
     }
     let after = f.info();
-    let missed = live.iter().filter(|&&h| !f.contains(h)).count();
+    let missed = lost(&*f, live.iter().copied());
     let positive = (0..1 << 16).filter(|&i| f.contains(keys.absent(i))).count();
     let t = wall_ns();
     f.grow();
     let settle = wall_ns() - t;
-    let missed = missed + live.iter().filter(|&&h| !f.contains(h)).count();
+    let missed = missed + lost(&*f, live.iter().copied());
     let clean = (0..1 << 16).filter(|&i| f.contains(keys.absent(i))).count();
     let total: u64 = each.iter().sum();
     each.sort_unstable();
@@ -448,10 +479,12 @@ fn voids(a: &Args) {
         fpr_settled: clean as f64 / 65536.0,
     };
     record("run", &row);
+    missed
 }
 
-/// Address translation of three directory shapes over the same slots.
-fn directory(a: &Args) {
+/// Address translation of three directory shapes over the same slots. Stores no
+/// keys, so none can be lost.
+fn directory(a: &Args) -> u64 {
     let slots = 1usize << a.number("log_slots", 20);
     let unit_bytes = 17 + 8 * a.number("w", 16) as usize;
     let units = (slots + (100 * slots).isqrt()).div_ceil(64);
@@ -499,6 +532,7 @@ fn directory(a: &Args) {
         ns: per(t, rounds as usize), cpu: per(c, rounds as usize),
     };
     record("run", &row);
+    0
 }
 
 fn stream(a: &Args) -> Keys {
@@ -548,7 +582,8 @@ fn make(a: &Args) -> Box<dyn Filter> {
     Box::new(Zeno(f, baseline))
 }
 
-fn run(pass: &str, a: &Args) {
+/// Returns the number of present keys that a lookup denied.
+fn run(pass: &str, a: &Args) -> u64 {
     match pass {
         "throughput" => throughput(a),
         "steps" => steps(a),
@@ -575,6 +610,7 @@ fn smoke() {
         "throughput n=6000 workload=skew r=8",
         "throughput n=6000 workload=repeat impl=static",
         "throughput n=6000 impl=bloom",
+        "throughput n=20000 w0=4 r=2",
         "steps n=6000 probes=200",
         "steps n=3000 impl=copy r=2 regime=widening w0=6",
         "steps n=6000 impl=bloom",
@@ -590,7 +626,8 @@ fn smoke() {
     ] {
         println!("# {text}");
         let (pass, rest) = text.split_once(' ').unwrap();
-        run(pass, &Args::parse(rest.split(' ').map(String::from)));
+        let missing = run(pass, &Args::parse(rest.split(' ').map(String::from)));
+        assert_eq!(missing, 0, "present keys were denied");
     }
     println!("smoke run complete, timings are meaningless");
 }
@@ -598,7 +635,11 @@ fn smoke() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().filter(|a| !a.starts_with('-')) {
-        Some(pass) => run(pass, &Args::parse(args[1..].iter().cloned())),
+        Some(pass) => {
+            if run(pass, &Args::parse(args[1..].iter().cloned())) > 0 {
+                std::process::exit(LOST_KEYS);
+            }
+        }
         None => smoke(),
     }
 }

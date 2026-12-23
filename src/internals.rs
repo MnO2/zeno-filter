@@ -40,6 +40,21 @@ pub fn runs(filter: &ZenoFilter) -> Vec<(usize, usize, Vec<u64>)> {
         .collect()
 }
 
+/// Slots of the longest stretch of runs without a free slot in between. Every
+/// operation that lands in it takes time proportional to its length.
+#[must_use]
+pub fn longest_cluster(filter: &ZenoFilter) -> usize {
+    let (mut longest, mut from, mut next) = (0, 0, 0);
+    for run in filter.table().runs() {
+        if run.start != next {
+            from = run.start;
+        }
+        next = run.end + 1;
+        longest = longest.max(next - from);
+    }
+    longest
+}
+
 /// Copies stored per number of remembered digest bits: index 0 counts voids,
 /// index `m` entries with `m` bits left. Settles nothing, so deferred deletes
 /// still count.

@@ -4,13 +4,23 @@
     python3 scripts/mutants.py NAME...    only these
     JOBS=4 python3 scripts/mutants.py
 
-Works on copies in a temporary directory. Exits with an error if a mutant
-survives, does not compile, or no longer applies.
+Works on copies in a temporary directory. A mutant counts as caught if a named
+test fails, a test process crashes, or one burns CPU_LIMIT seconds of processor
+time, which does not depend on how busy the machine is. Exits with an error if
+a mutant survives, does not compile, no longer applies, or ends in a way that
+proves nothing, such as running out of wall time.
 """
-import os, queue, re, shutil, subprocess, sys, tempfile, threading
+import os, queue, re, shutil, signal, subprocess, sys, tempfile, threading
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
+# The slowest test binary needs about 3 s on an M4 Pro.
+CPU_LIMIT = 120
+WALL_LIMIT = 1800
+# What a broken filter can do to its process. SIGKILL is not here: that is how
+# the system ends processes for its own reasons.
+CRASHES = {signal.SIGABRT: "aborts", signal.SIGSEGV: "crashes", signal.SIGBUS: "crashes",
+           signal.SIGXCPU: f"never finishes, stopped after {CPU_LIMIT} s of CPU time"}
 
 FORWARD = '''
     if new.q == old.q {
@@ -90,11 +100,28 @@ def copy(to):
 def cargo(where, target, *args):
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS="2", RUST_TEST_THREADS="2")
     cmd = ["cargo", "test", "--offline", "--all-features", "--lib", "--tests", *args]
+    if "--no-run" not in args:
+        cmd = ["sh", "-c", f'ulimit -t {CPU_LIMIT}; exec "$@"', "sh", *cmd]
+    p = subprocess.Popen(cmd, cwd=where, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True)
     try:
-        p = subprocess.run(cmd, cwd=where, env=env, capture_output=True, text=True, timeout=300)
-        return p.returncode, p.stdout + p.stderr
+        out, _ = p.communicate(timeout=WALL_LIMIT)
+        return p.returncode, out
     except subprocess.TimeoutExpired:
-        return -1, ""
+        # Its own process group, so this reaches the test binary as well.
+        os.killpg(p.pid, signal.SIGKILL)
+        return None, p.communicate()[0]
+
+def verdict(code, out):
+    """Whether the tests caught the mutant, and how."""
+    failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
+    ends = sorted({CRASHES[int(s)] for s in re.findall(r"\(signal: (\d+)", out) if int(s) in CRASHES})
+    if failed or ends:
+        return True, "; ".join([f"{len(failed)} tests fail: " + ", ".join(failed)] * bool(failed) + ends)
+    if code == 0:
+        return False, "SURVIVED"
+    why = f"no result after {WALL_LIMIT} s" if code is None else f"exit {code} without a failed test"
+    return False, f"INCONCLUSIVE, {why}\n" + out[-1500:]
 
 def check(name, where, target):
     copy(where)
@@ -111,10 +138,7 @@ def check(name, where, target):
     code, out = cargo(where, target, "--no-fail-fast")
     if name == "unchanged":
         return code == 0, "passes" if code == 0 else out[-3000:]
-    if code == -1:
-        return True, "never finishes"
-    failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", out, re.M)))
-    return code != 0, f"{len(failed)} tests fail: " + ", ".join(failed) if code else "SURVIVED"
+    return verdict(code, out)
 
 def main():
     names = sys.argv[1:] or ["unchanged", *MUTANTS]
@@ -136,7 +160,8 @@ def main():
         for t in workers:
             t.join()
     if len(results) != len(names) or not all(ok for ok, _ in results.values()):
-        raise SystemExit("a mutant survived or did not run")
+        raise SystemExit("a mutant survived or gave no result")
     print(f"{len(names)} runs as expected")
 
-main()
+if __name__ == "__main__":
+    main()

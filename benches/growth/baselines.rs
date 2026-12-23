@@ -36,6 +36,10 @@ pub trait Filter {
     fn remembered(&self) -> Vec<u64> {
         Vec::new()
     }
+    /// Longest stretch of slots without a free one. Zero if there are no slots.
+    fn longest_cluster(&self) -> usize {
+        0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,6 +99,9 @@ impl Filter for Zeno {
     fn remembered(&self) -> Vec<u64> {
         let bits = internals::remembered_bits(&self.0);
         bits[..usize::from(self.0.stats().slot_bits)].to_vec()
+    }
+    fn longest_cluster(&self) -> usize {
+        internals::longest_cluster(&self.0)
     }
 }
 
