@@ -5,9 +5,10 @@ use core::fmt;
 
 /// Why an operation was refused.
 ///
-/// An operation that returns an error has not changed which digests the filter
-/// answers for, nor [`len`](crate::ZenoFilter::len). An insert that had to grow
-/// first may leave completed growth steps behind.
+/// An operation that returns an error has changed neither
+/// [`len`](crate::ZenoFilter::len) nor the answer for any digest still present. An
+/// insert that had to grow first may leave completed growth steps behind, and
+/// digests removed earlier may stop testing positive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -34,7 +35,7 @@ pub enum Error {
     Allocation,
     /// Nothing stored matches the digest to remove.
     NoMatch,
-    /// Stored data does not decode. Never expected; see
+    /// Stored data does not decode or contradicts itself. Never expected; see
     /// [`ZenoFilter::validate`](crate::ZenoFilter::validate).
     Corrupted,
 }

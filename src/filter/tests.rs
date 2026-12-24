@@ -4,7 +4,7 @@ use crate::config::Regime;
 use crate::growth::PARTITIONS;
 use crate::internals::{remembered_bits, remove_eagerly, runs as image};
 use crate::rng::Rng;
-use crate::storage::FAIL_AFTER;
+use crate::storage::{stride, FAIL_AFTER};
 use std::collections::BTreeMap;
 
 #[path = "../../tests/support/prefix_model.rs"]
@@ -493,6 +493,73 @@ fn every_allocation_can_fail() {
     assert!(hit[0] > 10 && hit[2] > 10, "injected failures: {hit:?}");
 }
 
+/// Failed allocations that nobody retries at once: the history goes on, also over
+/// blocks of which only some are laid out for wider slots yet.
+#[test]
+fn histories_go_on_after_failed_allocations() {
+    let (mut failed, mut half_widened) = (0, 0);
+    for seed in 0..80 {
+        let mut rng = Rng(seed);
+        let regime = [Regime::Widening, Regime::Widening, Regime::Fixed][rng.index(3)];
+        let cfg = Config::new(6, 4 + rng.below(3) as u8, [1, 2, 4][rng.index(3)])
+            .with_regime(regime)
+            .with_max_q(9 + rng.below(4) as u8);
+        let (mut f, mut model) = (new(cfg), PrefixModel::default());
+        let mut live = Vec::new();
+        for step in 0..900 {
+            // One operation in four may fail, at its first allocations.
+            let fuse = if rng.below(4) == 0 {
+                rng.below(6) as i64
+            } else {
+                -1
+            };
+            let h = match rng.below(3) {
+                0 => 0x3f << 58 | rng.next() >> 6,
+                _ => rng.next(),
+            };
+            let at = rng.index(live.len().max(1));
+            let kind = rng.below(100);
+            let bits = |f: &ZenoFilter| f.geo.q + f.geo.w - 1;
+            FAIL_AFTER.set(fuse);
+            let result = match kind {
+                0..=4 => f.grow_one(),
+                5..=39 if !live.is_empty() => f.remove_known_hash(live[at]),
+                _ => f.insert_hash(h),
+            };
+            FAIL_AFTER.set(-1);
+            match result {
+                Ok(()) if kind < 5 => {}
+                Ok(()) if kind < 40 && !live.is_empty() => assert!(model.remove(live.remove(at))),
+                Ok(()) => {
+                    model.insert(h, bits(&f));
+                    live.push(h);
+                }
+                Err(e) => {
+                    assert!(
+                        matches!(e, Error::Allocation | Error::CapacityLimit),
+                        "{e:?}"
+                    );
+                    failed += u32::from(e == Error::Allocation);
+                }
+            }
+            let s = f.stats();
+            let narrow = s.allocated_slots / 64 * stride(s.slot_bits) as u64;
+            half_widened += u32::from(s.capacity_bytes - s.directory_bytes > narrow);
+            assert_eq!(f.len(), model.len());
+            if step % 30 == 0 {
+                f.validate().unwrap();
+                assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+            }
+        }
+        f.stop_deferring().unwrap();
+        f.validate().unwrap();
+        for h in (0..500).map(|_| rng.next()).chain(live) {
+            assert_eq!(f.may_contain_hash(h), model.contains(h), "seed {seed}");
+        }
+    }
+    assert!(failed > 50 && half_widened > 100, "{failed} {half_widened}");
+}
+
 /// A delete that needs a longer marker section may have to append a block.
 #[test]
 fn deferred_delete_can_fail_to_allocate() {
@@ -775,13 +842,14 @@ fn removes_at_once_ignore_no_damage() {
     assert!(refused > 0);
 }
 
-/// A run at a slot that no quotient maps to stops both kinds of growth steps.
+/// A run at a slot that no quotient maps to stops both kinds of growth steps and a
+/// clean-up. The run is out of its place already, so that it keeps its slots.
 #[test]
 fn growth_refuses_a_run_at_a_gap() {
     for steps in [1, 3] {
         let mut f = new(Config::new(6, 6, 4));
-        for k in 0..40u64 {
-            f.insert_hash((k & !1) << 58 | (k & 1) << 57).unwrap();
+        for k in 0..52u64 {
+            f.insert_hash((k / 4 * 2) << 58 | (k % 4) << 56).unwrap();
         }
         for _ in 0..steps {
             f.grow_one().unwrap();
@@ -791,10 +859,7 @@ fn growth_refuses_a_run_at_a_gap() {
             .runs()
             .find(|r| {
                 let next = r.slot + 1;
-                r.start == r.slot
-                    && r.end > r.start
-                    && next % UNIT != 0
-                    && f.geo.quotient_at(next as u64).is_none()
+                r.start > r.slot && next % UNIT != 0 && f.geo.quotient_at(next as u64).is_none()
             })
             .unwrap();
         let (u, lane) = (run.slot / UNIT, run.slot % UNIT);
@@ -802,8 +867,86 @@ fn growth_refuses_a_run_at_a_gap() {
             .dir
             .set_occupied(u, f.table.dir.occupied(u) ^ 0b11 << lane);
         assert_eq!(f.validate().unwrap_err().kind(), InvariantKind::Gap);
+        assert!(f.table.checked_runs().unwrap().all(|r| r.is_ok()));
         let before = (image(&f), f.stats());
         assert_eq!(f.grow_one(), Err(Error::Corrupted), "steps={steps}");
+        // As if a delete were waiting.
+        f.deferred = 1;
+        assert_eq!(f.stop_deferring(), Err(Error::Corrupted), "steps={steps}");
         assert_eq!((image(&f), f.stats()), before);
+    }
+}
+
+/// One wrong bit in either bitmap pairs runs with the ends of others, and most of
+/// them still decode. No growth step and no clean-up may write anything then.
+#[test]
+fn growth_refuses_runs_that_do_not_pair_up() {
+    let everything = |f: &ZenoFilter| {
+        let dir = &f.table.dir;
+        let heads: Vec<_> = (0..dir.units())
+            .map(|u| (dir.head(u), dir.ends(u)))
+            .collect();
+        let slots: Vec<_> = (0..dir.slots()).map(|s| dir.raw(s)).collect();
+        (heads, slots, f.stats(), f.deferred, f.settle_at_once)
+    };
+    let occupied = |f: &mut ZenoFilter, s: usize| {
+        let bits = f.table.dir.occupied(s / UNIT);
+        f.table.dir.set_occupied(s / UNIT, bits ^ 1 << (s % UNIT));
+    };
+    let end = |f: &mut ZenoFilter, s: usize| {
+        let bits = f.table.dir.ends(s / UNIT);
+        f.table.dir.set_ends(s / UNIT, bits ^ 1 << (s % UNIT));
+    };
+    for deletes in [0, 9] {
+        for doubling in [false, true] {
+            let (mut f, live) = mixed_runs(deletes);
+            if doubling {
+                f.grow_one().unwrap();
+            }
+            let sound = everything(&f);
+            let refused = |f: &mut ZenoFilter, what: &str, s: usize| {
+                let before = everything(f);
+                assert_eq!(f.grow_one(), Err(Error::Corrupted), "{what} {s}");
+                if deletes > 0 {
+                    assert_eq!(f.stop_deferring(), Err(Error::Corrupted), "{what} {s}");
+                }
+                assert!(everything(f) == before, "{what} {s}");
+            };
+            for s in 0..f.table.dir.slots() {
+                for (what, flip) in [("occupied", &occupied as &dyn Fn(&mut _, _)), ("end", &end)] {
+                    flip(&mut f, s);
+                    refused(&mut f, what, s);
+                    flip(&mut f, s);
+                }
+            }
+            // As many ends as runs, but not where they belong.
+            let runs: Vec<Run> = f.table.runs().collect();
+            let mut moved = 0;
+            for (k, r) in runs.iter().enumerate() {
+                let next = runs.get(k + 1).map_or(f.table.dir.slots(), |r| r.start);
+                if r.end + 1 < next {
+                    let mut moves = vec![
+                        ("longer run", &end as &dyn Fn(&mut _, _), r.end, r.end + 1),
+                        ("run after its end", &occupied, r.slot, r.end + 1),
+                    ];
+                    if r.end > r.start {
+                        moves.push(("shorter run", &end, r.end, r.end - 1));
+                    }
+                    for (what, flip, from, to) in moves {
+                        flip(&mut f, from);
+                        flip(&mut f, to);
+                        refused(&mut f, what, r.slot);
+                        flip(&mut f, from);
+                        flip(&mut f, to);
+                        moved += 1;
+                    }
+                }
+            }
+            assert!(moved > 20, "{moved}");
+            assert!(everything(&f) == sound);
+            f.grow_one().unwrap();
+            f.validate().unwrap();
+            assert!(live.iter().all(|&h| f.may_contain_hash(h)));
+        }
     }
 }

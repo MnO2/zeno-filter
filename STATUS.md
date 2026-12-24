@@ -179,6 +179,27 @@
 
 - `docs/benchmarks.md` 的數字沒有重跑。新的 5 個突變還沒在 Linux 上跑過。
 
+## run 配對錯位時不再悄悄丟掉 digest　2026-12-24
+
+**問題**　前一節只擋住解不開的 run。`occupied` 或 run-end 錯一個位元時，後面的 run 會配到別人的終點，多數仍能解碼，`grow_one` 照樣回 `Ok`，之後幾乎所有 digest 都查不到。要記憶體損壞或引擎另有缺陷才會發生。
+
+**修正**　`growth::plan` 與 `void::clean_up` 改用 `Table::checked_runs` 走訪，配對不符就在寫入前回 `Error::Corrupted`。合法歷史的行為與公開介面不變。取捨見 `docs/decisions.md` D15。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。定理與向量未變 | `./scripts/check.sh candidate` |
+| 新測試 | `growth_refuses_runs_that_do_not_pair_up` 逐一翻轉兩種位元，另試終點前移、後移與 run 移到終點之後，在修正前的引擎上失敗。`histories_go_on_after_failed_allocations` 讓配置失敗後不立刻重試，補上變寬到一半就繼續操作的情況，引擎原本就正確 | `cargo test --lib` |
+| 測試修正 | `growth_refuses_a_run_at_a_gap` 的 run 會少一槽，改為先被新檢查攔下，突變 `skip-run-at-gap` 因此存活。現在移動已被推離原位的 run，槽數不變，也涵蓋清理 | 同上 |
+| 突變 | 新增 6 個，32 個全部被抓到。`ignore-lost-slots` 起初存活，補上終點前移後抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 100 × 10,000 次操作，種子 61200001，通過 | `ZENO_SOAK_CASES=100 ZENO_SOAK_SEED=61200001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 60 秒，`legal` 116,441 次、`hostile` 213,133 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| 速度 | 一般擴張慢 0%～3%。四分之三的 void 待清理時，那一次倍增在 w=4 看不出差別，w=9 慢 3%～8%。機器同時有其他工作 | 一次性腳本交錯執行修改前後的 `growth` 基準，未收進專案 |
+
+- `ci.yml` 新增一項，在 stable 上檢查 fuzz 目標的格式並以 clippy 編譯。本機通過，還沒在 GitHub 上跑過。
+- `Error` 的 rustdoc 改正：被拒的插入可能讓先前已刪除的 digest 不再為真。`docs/benchmarks.md` 的數字沒有重跑。
+- `tests/memory.rs` 偶爾失敗，修改前後都有（同一執行檔 400 次中 2～3 次，機器忙碌時）。它計算整個程序的配置量，應是測試框架的主執行緒同時配置記憶體所致，尚未處理。
+
 ## 尚未驗證
 
 - **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。長歷史與 fuzz 也還沒在 Linux 上跑過。

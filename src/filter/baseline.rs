@@ -43,9 +43,7 @@ fn copy(table: &Table, old: &Geometry, new: &Geometry, plan: &Plan) -> Result<Ta
         }
     };
     for run in table.runs() {
-        let i = old
-            .quotient_at(run.slot as u64)
-            .ok_or(Error::LayoutOverflow)?;
+        let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;
         if new.q == old.q {
             let all: Vec<u64> = (run.start..=run.end).map(|p| table.get(p)).collect();
             place(&mut out, new.slot_of(i) as usize, &all);

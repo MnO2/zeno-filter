@@ -320,7 +320,29 @@ impl Table {
         }
     }
 
-    /// Visits every run in canonical order.
+    /// Like [`runs`](Self::runs), for tables that may be damaged. Unless the two
+    /// bitmaps describe the same runs, it fails at once, or yields an error at some
+    /// point: there must be as many ends as occupied slots, no run may end before it
+    /// starts, and all runs together fill `used` slots.
+    ///
+    /// One wrong bit pairs every later run with the end of another, and most of
+    /// them still decode. So whatever rewrites the table reads it like this first.
+    pub fn checked_runs(&self) -> Result<CheckedRuns<'_>, Error> {
+        let (mut runs, mut ends) = (0, 0);
+        for u in 0..self.dir.units() {
+            runs += u64::from(self.dir.occupied(u).count_ones());
+            ends += u64::from(self.dir.ends(u).count_ones());
+        }
+        if runs != ends {
+            return Err(Error::Corrupted);
+        }
+        Ok(CheckedRuns {
+            runs: self.runs(),
+            left: self.used,
+        })
+    }
+
+    /// Visits every run in canonical order. There must be an end for each.
     pub fn runs(&self) -> Runs<'_> {
         Runs {
             table: self,
@@ -401,6 +423,30 @@ impl Iterator for Runs<'_> {
         let end = self.ends.nth(self.table, 1);
         self.next = end + 1;
         Some(Run { slot, start, end })
+    }
+}
+
+/// [`Runs`] that notices when they do not add up. See [`Table::checked_runs`].
+pub(crate) struct CheckedRuns<'a> {
+    runs: Runs<'a>,
+    /// Slots in use that no run has covered so far.
+    left: u64,
+}
+
+impl Iterator for CheckedRuns<'_> {
+    type Item = Result<Run, Error>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let Some(run) = self.runs.next() else {
+            return (self.left > 0).then_some(Err(Error::Corrupted));
+        };
+        let slots = run.end.checked_sub(run.start).map(|n| n as u64 + 1);
+        match slots.and_then(|n| self.left.checked_sub(n)) {
+            Some(left) => self.left = left,
+            None => return Some(Err(Error::Corrupted)),
+        }
+        Some(Ok(run))
     }
 }
 

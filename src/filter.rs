@@ -289,8 +289,8 @@ impl ZenoFilter {
     /// The geometry and all answers for live digests are unchanged. The limits
     /// are checked in the order [`Error::CapacityLimit`], [`Error::WidthLimit`],
     /// [`Error::HashBitsExhausted`], [`Error::LayoutOverflow`], before
-    /// [`Error::Allocation`]. [`Error::Corrupted`] if stored data that the step has
-    /// to rewrite does not decode.
+    /// [`Error::Allocation`]. [`Error::Corrupted`] if the stored runs do not add up,
+    /// or one that the step has to rewrite does not decode.
     pub fn grow_one(&mut self) -> Result<(), Error> {
         let (new, plan) = self.plan_growth()?;
         let directory = self.table.dir.directory_bytes();

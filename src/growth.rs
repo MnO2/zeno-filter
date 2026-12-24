@@ -3,8 +3,8 @@
 //! A step is split so that everything that can fail happens before anything is
 //! overwritten:
 //!
-//! 1. [`plan`] reads the table once and computes the exact slots needed. A run that
-//!    cannot be rewritten without losing digests ends the step here.
+//! 1. [`plan`] reads the table once and computes the exact slots needed. Runs that
+//!    cannot be rewritten without losing digests end the step here.
 //! 2. [`prepare`] appends data blocks and, when slots get wider, re-lays out
 //!    existing blocks one at a time. The table stays readable throughout; if an
 //!    allocation fails the old geometry simply remains in force.
@@ -127,8 +127,9 @@ fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Option<Children> {
 ///
 /// # Errors
 ///
-/// [`Error::Corrupted`] if a run belongs to no quotient, or if the step is a
-/// doubling and a run does not decode. Other steps move runs as they are.
+/// [`Error::Corrupted`] if occupied slots and run ends do not pair up, if a run
+/// belongs to no quotient, or if the step is a doubling and a run does not decode.
+/// Other steps move runs as they are.
 pub(crate) fn plan(
     table: &Table,
     old: &Geometry,
@@ -151,7 +152,8 @@ pub(crate) fn plan(
             next = slot.max(next) + len;
         }
     };
-    for run in table.runs() {
+    for run in table.checked_runs()? {
+        let run = run?;
         lead = lead.max(run.start.saturating_sub(p.used));
         clear = clear.max((run.end + 1).saturating_sub(p.used));
         let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;

@@ -47,6 +47,15 @@ jobs:
       - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
       - run: cargo +nightly miri test --locked --test small
 
+  fuzz:
+    name: fuzz targets build (nightly runs them)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path fuzz/Cargo.toml -- -D warnings
+
   mutants:
     name: known mistakes are caught
     runs-on: ubuntu-24.04

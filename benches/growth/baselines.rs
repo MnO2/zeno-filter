@@ -216,7 +216,7 @@ impl Filter for ScalableBloom {
     }
 }
 
-/// Units in block `k` of the geometric directory: 1, 1, 2, 2, 2, 4, 4, ...
+/// Units in block `k` of the geometric directory: 1, 2, 2, 2, 4, 4, ...
 /// Written out here because the crate keeps its own copy private.
 pub fn geometric_units(k: usize) -> usize {
     let (mut block, mut level) = (0, 0u32);

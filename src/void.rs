@@ -19,7 +19,7 @@
 //! Open intervals are nested and have distinct lengths, so the stack never holds
 //! more than [`STACK`] entries. Neither pass ever raises a count, and shorter
 //! counts never need more slots, so cleaning up cannot run out of room. It fails
-//! only on a run that does not decode, and looks for one before it writes.
+//! only on damaged runs, and looks for them before it writes.
 //!
 //! While the table cannot grow, [`remove_shortest`] deletes a void from all runs
 //! it covers instead. Apart from finding the void it visits only runs whose marks
@@ -195,13 +195,14 @@ pub(crate) fn remove_shortest(
 ///
 /// # Errors
 ///
-/// [`Error::Corrupted`] if a run does not decode or belongs to no quotient.
-/// Nothing has changed then.
+/// [`Error::Corrupted`] if occupied slots and run ends do not pair up, or if a run
+/// does not decode or belongs to no quotient. Nothing has changed then.
 pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Result<Settled, Error> {
-    let sound =
-        |run: Run| geo.quotient_at(run.slot as u64).is_some() && read_marks(table, run).is_some();
-    if !table.runs().all(sound) {
-        return Err(Error::Corrupted);
+    for run in table.checked_runs()? {
+        let run = run?;
+        if geo.quotient_at(run.slot as u64).is_none() || read_marks(table, run).is_none() {
+            return Err(Error::Corrupted);
+        }
     }
     let mut ed = Editor {
         table,
