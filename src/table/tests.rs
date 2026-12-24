@@ -25,14 +25,14 @@ impl Naive {
             spans.push(Run {
                 slot: s,
                 start,
-                end: next - 1,
+                end: next,
             });
         }
         for u in 0..units {
             let reach = spans
                 .iter()
                 .filter(|r| r.slot < u * 64)
-                .map(|r| r.end + 1)
+                .map(|r| r.end)
                 .max();
             let offset = reach.unwrap_or(0).saturating_sub(u * 64);
             assert_eq!(t.dir.occupied(u), occupied[u], "occupied {u}");
@@ -54,11 +54,7 @@ impl Naive {
             }
             let free = (p..n).find(|&q| slots[q].is_none()).unwrap_or(n);
             // `p` as canonical slot: everything up to it ends before its frontier.
-            let before = spans
-                .iter()
-                .filter(|r| r.slot <= p)
-                .map(|r| r.end + 1)
-                .max();
+            let before = spans.iter().filter(|r| r.slot <= p).map(|r| r.end).max();
             let f = before.unwrap_or(0).max(p);
             assert_eq!(
                 t.frontier_from(p, f, false).min(n),
@@ -74,20 +70,16 @@ impl Naive {
         }
         assert_eq!(down.next(t), None);
         for r in &spans {
-            let place = Place {
-                start: r.start,
-                end: Some(r.end),
-            };
-            assert_eq!(t.find(r.slot), place);
+            assert_eq!(t.find(r.slot), *r);
         }
     }
 
     fn splice(&mut self, t: &mut Table, s: usize, at: usize, old: usize, new: &[u32]) {
-        let place = t.find(s);
-        t.splice(s, place, place.start + at, old, new).unwrap();
-        let run = self.0.entry(s).or_default();
-        run.splice(at..at + old, new.iter().copied());
-        if run.is_empty() {
+        let run = t.find(s);
+        t.splice(run, run.start + at, old, new).unwrap();
+        let slots = self.0.entry(s).or_default();
+        slots.splice(at..at + old, new.iter().copied());
+        if slots.is_empty() {
             self.0.remove(&s);
         }
     }
@@ -154,9 +146,9 @@ fn spreading_closes_gaps() {
             if rng.below(every) > 0 {
                 return None;
             }
-            let keep = rng.index(run.end + 2 - run.start);
+            let keep = rng.index(run.len() + 1);
             let mut tail = SlotBuf::new();
-            for _ in 0..rng.index((run.end + 2 - run.start - keep).min(5)) {
+            for _ in 0..rng.index((run.len() + 1 - keep).min(5)) {
                 tail.push(rng.below(1 << w.min(30)));
             }
             let slots = n.0.get_mut(&run.slot).unwrap();
@@ -223,8 +215,8 @@ fn tail_overflow_appends_blocks() {
     crate::storage::FAIL_AFTER.set(0);
     let mut kept = 0;
     let failed = loop {
-        let (place, len) = (t.find(63), n.0[&63].len());
-        match t.splice(63, place, place.start + len, 0, &[1]) {
+        let run = t.find(63);
+        match t.splice(run, run.end, 0, &[1]) {
             Ok(()) => n.0.get_mut(&63).unwrap().push(1),
             Err(e) => break e,
         }

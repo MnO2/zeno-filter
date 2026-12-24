@@ -57,10 +57,10 @@ pub(crate) fn check(table: &Table, geo: &Geometry) -> Result<Totals, InvariantEr
                 }
                 end_bits = table.dir.ends(end_unit);
             }
-            let end = end_unit * UNIT + end_bits.trailing_zeros() as usize;
+            let end = end_unit * UNIT + end_bits.trailing_zeros() as usize + 1;
             end_bits &= end_bits - 1;
             let start = slot.max(next);
-            if end < start {
+            if end <= start {
                 return broken(K::RunBounds, slot);
             }
             let quotient = if (slot as u64) < geo.n {
@@ -74,7 +74,7 @@ pub(crate) fn check(table: &Table, geo: &Geometry) -> Result<Totals, InvariantEr
             let marks = check_run(table, Run { slot, start, end }, &mut totals)?;
             voids.visit(i, &marks)?;
             totals.tokens += marks.singles;
-            next = end + 1;
+            next = end;
         }
     }
     if end_bits != 0 || (end_unit + 1..table.dir.units()).any(|u| table.dir.ends(u) != 0) {
@@ -101,7 +101,7 @@ fn check_run(table: &Table, run: Run, totals: &mut Totals) -> Result<Marks, Inva
             .enumerate()
             .all(|(k, &v)| table.get(at + k) == u64::from(v))
     };
-    let mut it = Entries::new(table, run.start, run.end);
+    let mut it = Entries::new(table, run);
     let mut last = None;
     for e in it.by_ref() {
         let buf = encode_entry(e.code, e.count, w);
@@ -117,12 +117,12 @@ fn check_run(table: &Table, run: Run, totals: &mut Totals) -> Result<Marks, Inva
     if it.broken {
         return bad(at);
     }
-    let section = run.end + 1 - at;
+    let section = run.end - at;
     let buf = marks.encode(w);
     if buf.as_slice().len() != section || !same(at, buf.as_slice()) {
         return bad(at);
     }
-    totals.used += (run.end + 1 - run.start) as u64;
+    totals.used += run.len() as u64;
     totals.marker_slots += section as u64;
     Ok(marks)
 }

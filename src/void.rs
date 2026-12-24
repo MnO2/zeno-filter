@@ -34,15 +34,15 @@ use crate::codec::{lower_ends, mask, Marks, MAX_MARK_SLOTS};
 use crate::error::Error;
 use crate::geometry::Geometry;
 use crate::runs::Entries;
-use crate::table::{Place, Run, RunsDown, Table};
+use crate::table::{Run, RunsDown, Table};
 
 /// Nesting bound: one open interval length per quotient bit, plus one.
 const STACK: usize = 42;
 
-/// Reads the marker section of a run. Returns its first slot as well, or `None` if
-/// the run does not decode.
+/// Reads the marker section of a run, which may be empty. Returns its first slot as
+/// well, or `None` if the run does not decode.
 pub(crate) fn read_marks(table: &Table, run: Run) -> Option<(usize, Marks)> {
-    let mut it = Entries::new(table, run.start, run.end);
+    let mut it = Entries::new(table, run);
     it.by_ref().for_each(drop);
     let marks = it.marks();
     (!it.broken).then_some((it.at, marks))
@@ -61,12 +61,8 @@ pub(crate) fn write_marks(
     marks: Marks,
 ) -> Result<i64, Error> {
     let new = marks.encode(table.w());
-    let old = run.end + 1 - at;
-    let place = Place {
-        start: run.start,
-        end: Some(run.end),
-    };
-    table.splice(run.slot, place, at, old, new.as_slice())?;
+    let old = run.end - at;
+    table.splice(run, at, old, new.as_slice())?;
     Ok(new.as_slice().len() as i64 - old as i64)
 }
 
@@ -82,7 +78,7 @@ pub(crate) struct Settled {
 /// Open intervals with the same right end.
 #[derive(Clone, Copy, Default)]
 struct Open {
-    /// First and last slot of the marker section there.
+    /// First slot of the marker section there, and the one after it.
     section: (usize, usize),
     /// Intervals not closed yet.
     count: u64,
@@ -94,13 +90,8 @@ struct Open {
 /// does not decode is left as it is, so its digests keep answering "maybe". Returns
 /// the change in marker slots.
 fn lower(table: &mut Table, slot: usize, f: impl FnOnce(&mut Marks)) -> i64 {
-    let Place { start, end } = table.find(slot);
-    debug_assert!(end.is_some(), "no run at {slot}");
-    let run = Run {
-        slot,
-        start,
-        end: end.unwrap_or(start),
-    };
+    let run = table.find(slot);
+    debug_assert!(!run.is_empty(), "no run at {slot}");
     let Some((at, old)) = read_marks(table, run) else {
         return 0;
     };
@@ -129,12 +120,7 @@ pub(crate) fn remove_shortest(
     quotient: u64,
 ) -> Result<i64, Error> {
     let marks_at = |i: u64| {
-        let slot = geo.slot_of(i) as usize;
-        let Place { start, end } = table.find(slot);
-        let Some(end) = end else {
-            return Ok(Marks::default());
-        };
-        read_marks(table, Run { slot, start, end })
+        read_marks(table, table.find(geo.slot_of(i) as usize))
             .map(|(_, marks)| marks)
             .ok_or(Error::Corrupted)
     };
@@ -195,11 +181,11 @@ pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Result<Settled, Err
     })
 }
 
-/// Takes `by` off the end count in the marker section `at..=end`, in place.
+/// Takes `by` off the end count in the marker section `at..end`, in place.
 fn cut_ends(table: &mut Table, (at, end): (usize, usize), by: u64) {
     let w = table.w();
     let mut slots = [0; MAX_MARK_SLOTS];
-    let section = &mut slots[..=end - at];
+    let section = &mut slots[..end - at];
     table.dir.read(at, w, section);
     let marks = Marks::decode(|k| u64::from(section[k]), 0, end - at, w);
     debug_assert!(marks.is_some_and(|m| m.ends >= by), "ends cut twice");
@@ -294,7 +280,7 @@ fn recount_inside(table: &mut Table, geo: &Geometry) {
     let (mut open, mut freed) = (0u64, 0);
     table.spread(0, |table, run| {
         let (at, mut marks) = read_marks(table, run)?;
-        if at > run.end {
+        if at == run.end {
             // No section. One that has come down to no marks still takes slots.
             return None;
         }
@@ -309,7 +295,7 @@ fn recount_inside(table: &mut Table, geo: &Geometry) {
             open += marks.ends;
         }
         let new = marks.encode(w);
-        freed += (run.end + 1 - at - new.as_slice().len()) as u64;
+        freed += (run.end - at - new.as_slice().len()) as u64;
         Some((at, new))
     });
     table.used -= freed;

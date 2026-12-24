@@ -102,11 +102,6 @@ def reach : Nat → List RunAt → Nat → Nat
   | next, [], _ => next
   | next, (s, c) :: rs, b => if s < b then reach (max s next + c.length) rs b else next
 
-theorem Wf.weaken {lo lo' : Nat} {rs : List RunAt} (h : lo' ≤ lo) (w : Wf lo rs) : Wf lo' rs := by
-  match rs with
-  | [] => trivial
-  | (s, c) :: rs => exact ⟨Nat.le_trans h w.1, w.2⟩
-
 theorem occ_low {lo : Nat} {rs : List RunAt} (w : Wf lo rs) {s : Nat} (h : s < lo) :
     occ rs s = false := by
   induction rs generalizing lo with

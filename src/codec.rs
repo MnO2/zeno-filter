@@ -146,8 +146,8 @@ pub(crate) fn encode_entry(code: u64, count: u64, w: u32) -> SlotBuf<MAX_ENTRY_S
     out
 }
 
-/// Decodes the entry at `at` in a run ending at `end` (inclusive). Returns its
-/// count and slot length, or `None` if the run ends inside it.
+/// Decodes the entry at `at` in a run that ends before `end`. Returns its count and
+/// slot length, or `None` if the run ends inside it.
 #[inline]
 pub(crate) fn decode_entry(
     mut get: impl FnMut(usize) -> u64,
@@ -156,17 +156,17 @@ pub(crate) fn decode_entry(
     w: u32,
 ) -> Option<(u64, usize)> {
     let code = get(at);
-    if at == end || get(at + 1) != code {
+    if at + 1 == end || get(at + 1) != code {
         return Some((1, 1));
     }
-    if at + 1 == end || get(at + 2) != code {
+    if at + 2 == end || get(at + 2) != code {
         return Some((2, 2));
     }
-    if at + 3 > end {
+    if at + 3 >= end {
         return None;
     }
     let n = get(at + 3) as usize;
-    if n > end - (at + 3) {
+    if n > end - (at + 4) {
         return None;
     }
     let mut extra = 0;
@@ -315,7 +315,8 @@ impl Marks {
         out
     }
 
-    /// Decodes the marker section occupying `at..=end`. `None` if malformed.
+    /// Decodes the marker section occupying `at..end`, which is not empty. `None` if
+    /// malformed.
     pub fn decode(
         mut get: impl FnMut(usize) -> u64,
         at: usize,
@@ -336,19 +337,19 @@ impl Marks {
             return None;
         }
         let unpack = |v: u64| (v >> (w - w / 2), v & mask(w - w / 2));
-        match end + 1 - at {
+        match end - at {
             1 if first == c => mark(0, 0, 1, 0),
             1 => mark(0, 1, 0, 0),
-            2 => match (first == b, get(end) == b) {
+            2 => match (first == b, get(end - 1) == b) {
                 (false, true) => mark(1, 0, 0, 0),
-                (true, false) if get(end) == c => mark(0, 1, 1, 0),
-                (false, false) if get(end) == c => mark(0, 0, 2, 0),
+                (true, false) if get(end - 1) == c => mark(0, 1, 1, 0),
+                (false, false) if get(end - 1) == c => mark(0, 0, 2, 0),
                 (true, true) => mark(0, 2, 0, 0),
                 _ => None,
             },
-            3 if first == b => mark(0, get(at + 1), get(end), 0),
+            3 if first == b => mark(0, get(at + 1), get(end - 1), 0),
             3 => {
-                let (s, (e, y)) = (get(at + 1), unpack(get(end)));
+                let (s, (e, y)) = (get(at + 1), unpack(get(end - 1)));
                 if s > 0 {
                     mark(s, e, y, 0)
                 } else {
@@ -358,10 +359,10 @@ impl Marks {
             4 if first == c => {
                 let (s, v) = (get(at + 1), get(at + 2));
                 if s > 0 {
-                    mark(s, v, get(end), 0)
+                    mark(s, v, get(end - 1), 0)
                 } else {
                     let (e, d) = unpack(v);
-                    mark(0, e, get(end), d)
+                    mark(0, e, get(end - 1), d)
                 }
             }
             _ => {
@@ -372,7 +373,7 @@ impl Marks {
                 } else {
                     mark(next()?, next()?, next()?, next()?)
                 };
-                if at == end + 1 {
+                if at == end {
                     m
                 } else {
                     None
@@ -445,7 +446,7 @@ fn take_varint(
     let more = 1u64 << (w - 1);
     let (mut v, mut shift) = (0, 0);
     loop {
-        if *at > end || shift > 60 {
+        if *at >= end || shift > 60 {
             return None;
         }
         let digit = get(*at);
@@ -548,18 +549,18 @@ mod tests {
                     let buf = encode_entry(code, count, w);
                     let mut s = buf.as_slice().to_vec();
                     assert_eq!(s.len(), entry_len(count, w));
-                    let whole = decode_entry(read(&s), 0, s.len() - 1, w);
+                    let whole = decode_entry(read(&s), 0, s.len(), w);
                     assert_eq!(whole, Some((count, s.len())), "w={w} n={count}");
                     // Any legal successor leaves the entry unchanged.
                     let n = s.len();
                     for next in [code + 1, mid_code(w), end_code(w)] {
                         s.push(next as u32);
-                        assert_eq!(decode_entry(read(&s), 0, n, w), Some((count, n)));
+                        assert_eq!(decode_entry(read(&s), 0, n + 1, w), Some((count, n)));
                         s.pop();
                     }
                     // Truncated counters are refused, never read past the end.
                     for cut in 3..n {
-                        assert_eq!(decode_entry(read(&s), 0, cut - 1, w), None);
+                        assert_eq!(decode_entry(read(&s), 0, cut, w), None);
                     }
                 }
             }
@@ -597,7 +598,7 @@ mod tests {
                             assert!(s.iter().all(|&x| u64::from(x) <= mask(w)));
                             assert_eq!(s.is_empty(), m.is_empty());
                             if !s.is_empty() {
-                                let back = Marks::decode(read(s), 0, s.len() - 1, w);
+                                let back = Marks::decode(read(s), 0, s.len(), w);
                                 assert_eq!(back, Some(m), "w={w} {s:?}");
                             }
                             // Compare with each field one sample lower.
@@ -666,7 +667,7 @@ mod tests {
                 for ends in fewer.filter(|&x| x < m.ends) {
                     let mut s = m.encode(w).as_slice().to_vec();
                     lower_ends(&mut s, ends, w);
-                    let got = Marks::decode(read(&s), 0, s.len() - 1, w).unwrap();
+                    let got = Marks::decode(read(&s), 0, s.len(), w).unwrap();
                     let want = Marks {
                         ends,
                         inside: got.inside,
@@ -692,18 +693,18 @@ mod tests {
                         .map(|k| (bits >> (w * k as u32) & mask(w)) as u32)
                         .collect();
                     let get = |k: usize| u64::from(*s.get(k).expect("read past the section"));
-                    if let Some(m) = Marks::decode(get, 0, len - 1, w) {
+                    if let Some(m) = Marks::decode(get, 0, len, w) {
                         assert!(m.encode(w).as_slice().len() <= len, "w={w} {s:?}");
                     }
-                    let _ = decode_entry(get, 0, len - 1, w);
+                    let _ = decode_entry(get, 0, len, w);
                 }
             }
         }
         let ones = [0xffff_ffffu32; 200];
-        assert_eq!(Marks::decode(|_| u64::from(ones[0]), 0, 199, 32), None);
+        assert_eq!(Marks::decode(|_| u64::from(ones[0]), 0, 200, 32), None);
         // Fifteen digits of fifteen: the largest four-bit counter is refused
         // because it exceeds the count limit.
-        assert_eq!(decode_entry(|_| 15, 0, 199, 4), None);
+        assert_eq!(decode_entry(|_| 15, 0, 200, 4), None);
     }
 
     #[test]

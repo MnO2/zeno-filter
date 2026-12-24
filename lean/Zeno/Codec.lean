@@ -259,17 +259,6 @@ theorem digits_length (w : Nat) (hw : 0 < w) (k v : Nat) (h : v < 2 ^ (w * k)) :
       have := ih _ this
       simp; omega
 
-theorem digits_lt (w : Nat) (hw : 0 < w) (v : Nat) : ∀ d ∈ digits w hw v, d < 2 ^ w := by
-  induction v using Nat.strongRecOn with
-  | _ v ih =>
-    unfold digits
-    split
-    · simp
-    · intro d hd
-      rcases List.mem_append.mp hd with hd | hd
-      · exact ih _ (Nat.div_lt_self (by omega) (Nat.one_lt_two_pow (by omega))) d hd
-      · simp at hd; subst hd; exact Nat.mod_lt _ (Nat.two_pow_pos _)
-
 /-- `encode_entry`: one or two copies as they are, more as three copies, a digit
 count and `n - 3`. -/
 def encodeEntry (w : Nat) (hw : 0 < w) (c n : Nat) : List Nat :=

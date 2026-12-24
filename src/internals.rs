@@ -50,7 +50,7 @@ pub fn runs(filter: &ZenoFilter) -> Vec<(usize, usize, Vec<u64>)> {
     table
         .runs()
         .map(|r| {
-            let slots = (r.start..=r.end).map(|p| table.get(p)).collect();
+            let slots = (r.start..r.end).map(|p| table.get(p)).collect();
             (r.slot, r.start, slots)
         })
         .collect()
@@ -65,7 +65,7 @@ pub fn longest_cluster(filter: &ZenoFilter) -> usize {
         if run.start != next {
             from = run.start;
         }
-        next = run.end + 1;
+        next = run.end;
         longest = longest.max(next - from);
     }
     longest
@@ -80,7 +80,7 @@ pub fn remembered_bits(filter: &ZenoFilter) -> [u64; 33] {
     let mut out = [0; 33];
     let mut stored = 0;
     for run in table.runs() {
-        for e in Entries::new(table, run.start, run.end) {
+        for e in Entries::new(table, run) {
             out[payload_bits(e.code, table.w()) as usize] += e.count;
             stored += e.count;
         }

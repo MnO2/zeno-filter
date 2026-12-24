@@ -30,11 +30,6 @@ theorem Matched.length_eq {T L : List Bits} (m : Matched T L) : T.length = L.len
   obtain ⟨M, h1, h2, _⟩ := m
   rw [← h1.length_eq, ← h2.length_eq]; simp
 
-theorem Matched.perm {T T' L L' : List Bits} (m : Matched T L) (ht : T.Perm T')
-    (hl : L.Perm L') : Matched T' L' := by
-  obtain ⟨M, h1, h2, h3⟩ := m
-  exact ⟨M, h1.trans ht, h2.trans hl, h3⟩
-
 theorem insert_extends_matching {T L : List Bits} (m : Matched T L) {t h : Bits}
     (c : t <+: h) : Matched (t :: T) (h :: L) := by
   obtain ⟨M, h1, h2, h3⟩ := m

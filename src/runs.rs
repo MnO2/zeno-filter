@@ -2,7 +2,7 @@
 
 use crate::codec::{covers, decode_entry, mid_code, Marks};
 use crate::storage::Reader;
-use crate::table::Table;
+use crate::table::{Run, Table};
 
 /// A decoded entry and where it is stored.
 #[derive(Clone, Copy, Debug)]
@@ -22,25 +22,25 @@ pub(crate) struct Entries<'a> {
     w: u32,
     /// Next slot to read.
     pub at: usize,
-    pub end: usize,
+    end: usize,
     pub broken: bool,
 }
 
 impl<'a> Entries<'a> {
     #[inline]
-    pub fn new(table: &'a Table, start: usize, end: usize) -> Self {
+    pub fn new(table: &'a Table, run: Run) -> Self {
         Self {
             slots: Reader::new(&table.dir, table.w()),
             w: table.w(),
-            at: start,
-            end,
+            at: run.start,
+            end: run.end,
             broken: false,
         }
     }
 
     /// Decodes the marker section the cursor stopped at, if there is one.
     pub fn marks(&mut self) -> Marks {
-        if self.at > self.end || self.broken {
+        if self.at >= self.end || self.broken {
             return Marks::default();
         }
         let got = Marks::decode(|p| self.slots.get(p), self.at, self.end, self.w);
@@ -54,7 +54,7 @@ impl Iterator for Entries<'_> {
 
     #[inline]
     fn next(&mut self) -> Option<Entry> {
-        if self.at > self.end || self.broken {
+        if self.at >= self.end || self.broken {
             return None;
         }
         let code = self.slots.get(self.at);
@@ -91,8 +91,8 @@ pub(crate) enum Hit {
 ///
 /// Reads the whole run even so. Taking slots out of one that does not decode can
 /// join its neighbours into something that does, and digests would be lost.
-pub(crate) fn longest_match(table: &Table, start: usize, end: usize, fresh: u64) -> Hit {
-    let mut it = Entries::new(table, start, end);
+pub(crate) fn longest_match(table: &Table, run: Run, fresh: u64) -> Hit {
+    let mut it = Entries::new(table, run);
     let w = table.w();
     let found = it.find(|e| covers(e.code, fresh, w));
     it.by_ref().for_each(drop);

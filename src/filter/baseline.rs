@@ -46,12 +46,12 @@ fn copy(table: &Table, old: &Geometry, new: &Geometry, plan: &Plan) -> Result<Ta
     for run in table.runs() {
         let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;
         if new.q == old.q {
-            let all: Vec<u64> = (run.start..=run.end).map(|p| table.get(p)).collect();
+            let all: Vec<u64> = (run.start..run.end).map(|p| table.get(p)).collect();
             place(&mut out, new.slot_of(i) as usize, &all);
             continue;
         }
         let (mut lists, mut voids) = ([Vec::new(), Vec::new()], [0; 2]);
-        let mut it = Entries::new(table, run.start, run.end);
+        let mut it = Entries::new(table, run);
         for e in it.by_ref() {
             match sacrifice(e.code, table.w(), to) {
                 Split::Entry(d, code) => {

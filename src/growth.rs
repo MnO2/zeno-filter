@@ -104,7 +104,7 @@ fn survey(table: &Table, run: Run, odd: bool, to: u32) -> Option<Children> {
     let w = table.w();
     let mut out = Children::default();
     let mut voids = [0u64; 2];
-    let mut it = Entries::new(table, run.start, run.end);
+    let mut it = Entries::new(table, run);
     for e in it.by_ref() {
         match sacrifice(e.code, w, to) {
             Split::Entry(d, _) => out.entries[d] += entry_len(e.count, to),
@@ -155,7 +155,7 @@ pub(crate) fn plan(
     for run in table.checked_runs()? {
         let run = run?;
         lead = lead.max(run.start.saturating_sub(p.used));
-        clear = clear.max((run.end + 1).saturating_sub(p.used));
+        clear = clear.max(run.end.saturating_sub(p.used));
         let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;
         if doubling {
             let kids = survey(table, run, i & 1 == 1, to).ok_or(Error::Corrupted)?;
@@ -165,7 +165,7 @@ pub(crate) fn plan(
                 p.marker_slots += kids.marker_len[d];
             }
         } else {
-            let len = run.end + 1 - run.start;
+            let len = run.len();
             place(new.slot_of(i) as usize, len);
             p.used += len;
         }
@@ -249,7 +249,7 @@ fn gather(table: &mut Table, old: &Geometry, new: &Geometry, top: usize) -> usiz
             debug_assert!(false, "every run has been checked");
             break;
         };
-        let len = run.end + 1 - run.start;
+        let len = run.len();
         if !doubling {
             write -= len;
             table.dir.move_up(&mut buf.run, run.start, write, len);
@@ -285,23 +285,23 @@ fn double_short_run(
     write: usize,
 ) -> [usize; 2] {
     let (w, to) = (table.w(), u32::from(new.w));
-    let slots = &mut buf.run[..=run.end - run.start];
+    let slots = &mut buf.run[..run.len()];
     table.dir.read(run.start, w, slots);
-    let last = slots.len() - 1;
+    let end = slots.len();
     let get = |k: usize| u64::from(slots[k]);
     let mut lens = [0; 2];
     let mut voids = [0; 2];
     let mut marks = Marks::default();
     let mut at = 0;
-    while at <= last {
+    while at < end {
         let code = get(at);
         if code >= mid_code(w) {
-            let got = Marks::decode(get, at, last, w);
+            let got = Marks::decode(get, at, end, w);
             debug_assert!(got.is_some(), "malformed marker section");
             marks = got.unwrap_or_default();
             break;
         }
-        let entry = decode_entry(get, at, last, w);
+        let entry = decode_entry(get, at, end, w);
         debug_assert!(entry.is_some(), "malformed entry");
         let (count, len) = entry.unwrap_or((1, 1));
         at += len;
@@ -351,7 +351,7 @@ fn double_long_run(
     let kids = kids.unwrap_or_default();
     let second = write - kids.len(1);
     let first = second - kids.len(0);
-    if first > run.end {
+    if first >= run.end {
         distribute(table, run, to, [first, second]);
     } else {
         // The packed area has caught up with this run, which takes one run
@@ -375,9 +375,9 @@ fn double_long_run(
 /// Copies the rewritten entries of `run` to two disjoint areas after it.
 fn distribute(table: &mut Table, run: Run, to: u32, mut at: [usize; 2]) {
     let w = table.w();
-    let mut from = run.start;
-    while let Some(e) = Entries::new(table, from, run.end).next() {
-        from += e.len;
+    let mut rest = run;
+    while let Some(e) = Entries::new(table, rest).next() {
+        rest.start += e.len;
         if let Split::Entry(d, code) = sacrifice(e.code, w, to) {
             at[d] = put_entry(table, at[d], code, e.count, to);
         }
@@ -413,12 +413,12 @@ fn partition(table: &mut Table, run: Run, to: u32) -> usize {
     // end of a segment relative to the run.
     let mut segments = [0usize; SEGMENTS];
     let mut n = 0;
-    let (mut from, mut at) = (run.start, run.start);
-    while let Some(e) = Entries::new(table, from, run.end).next() {
-        from += e.len;
+    let (mut rest, mut at) = (run, run.start);
+    while let Some(e) = Entries::new(table, rest).next() {
+        rest.start += e.len;
         if let Split::Entry(d, code) = sacrifice(e.code, w, to) {
             at = put_entry(table, at, code, e.count, to);
-            debug_assert!(at <= from);
+            debug_assert!(at <= rest.start);
             while n % 2 != d {
                 n += 1;
                 segments[n] = segments[n - 1];

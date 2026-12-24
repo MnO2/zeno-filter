@@ -77,11 +77,11 @@ MUTANTS = {
     "drop-end-directly": ("codec.rs", "            self.drops += 1;\n", "            self.ends -= 1;\n"),
     "inside-before-end": ("codec.rs", "        if self.ends > self.drops {\n            self.drops += 1;\n        } else if self.inside > 0 {\n            self.inside -= 1;\n",
                           "        if self.inside > 0 {\n            self.inside -= 1;\n        } else if self.ends > self.drops {\n            self.drops += 1;\n"),
-    "no-clean-up": ("filter.rs", "        if self.deferred > 0 {\n", "        if self.deferred > u64::MAX - 1 {\n"),
+    "no-clean-up": ("filter.rs", "        if self.deferred() > 0 {\n            let done", "        if self.deferred() > u64::MAX - 1 {\n            let done"),
     "refuse-unsettled": ("filter.rs", "                self.stop_deferring()?;\n", ""),
-    "defer-when-full": ("filter.rs", "        self.settle_at_once = true;\n", ""),
+    "defer-when-full": ("filter.rs", "        self.deletes = Deletes::AtOnce;\n", ""),
     "wrong-void-end": ("void.rs", "if block & 1 == 0 { mask(d) } else { 0 };", "if block & 1 == 1 { mask(d) } else { 0 };"),
-    "keep-spent-section": ("void.rs", "if at > run.end {", "if marks.is_empty() {"),
+    "keep-spent-section": ("void.rs", "if at == run.end {", "if marks.is_empty() {"),
     "skip-recount": ("void.rs", "marks.inside = marks.inside.min(open);", ""),
     "keep-drops": ("void.rs", "        marks.drops = 0;\n", ""),
     "cut-one-end": ("void.rs", "                cut_ends(table, done.section, hit);\n", ""),
@@ -92,11 +92,10 @@ MUTANTS = {
     "drop-spare-digits": ("codec.rs", "section[at] = more | v as u32 & (more - 1);", "section[at] = v as u32 & (more - 1);"),
     "settle-by-shifting": ("void.rs", "    recount_inside(table, geo);\n",
                            "    recount_inside(table, geo);\n    if let Some(run) = table.runs().last() {\n"
-                           "        let place = Place { start: run.start, end: Some(run.end) };\n"
-                           "        let v = table.get(run.end) as u32;\n"
-                           "        table.splice(run.slot, place, run.end, 1, &[]).unwrap();\n"
-                           "        let place = table.find(run.slot);\n"
-                           "        table.splice(run.slot, place, run.end, 0, &[v]).unwrap();\n    }\n"),
+                           "        let last = run.end - 1;\n"
+                           "        let v = table.get(last) as u32;\n"
+                           "        table.splice(run, last, 1, &[]).unwrap();\n"
+                           "        table.splice(table.find(run.slot), last, 0, &[v]).unwrap();\n    }\n"),
     "plan-without-lead": ("growth.rs", "    p.top = next.max(p.used + lead);\n    p.clear_top = p.top.max(p.used + clear);",
                           "    p.top = next.max(p.used);\n    p.clear_top = p.top;\n    let _ = (lead, clear);"),
     "offset-off-by-one": ("table.rs", "let reach = usize::saturating_sub(next, u * UNIT);",
@@ -120,7 +119,7 @@ MUTANTS = {
     "clean-unpaired": ("void.rs", "for run in table.checked_runs()? {\n        let run = run?;\n", "for run in table.runs() {\n"),
     "ignore-stray-ends": ("table.rs", "if runs != ends {", "if runs > ends {"),
     "ignore-lost-slots": ("table.rs", "(self.left > 0).then_some(Err(Error::Corrupted))", "None"),
-    "ignore-extra-slots": ("table.rs", "self.left.checked_sub(n)", "Some(self.left.saturating_sub(n))"),
+    "ignore-extra-slots": ("table.rs", "self.left.checked_sub(n as u64)", "Some(self.left.saturating_sub(n as u64))"),
     "guess-damaged-marks": ("void.rs", "            .map(|(_, marks)| marks)\n            .ok_or(Error::Corrupted)",
                             "            .map(|(_, marks)| marks)\n            .or(Some(Marks::default()))\n"
                             "            .ok_or(Error::Corrupted)"),

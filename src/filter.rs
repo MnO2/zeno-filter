@@ -26,18 +26,24 @@ pub struct ZenoFilter {
     /// Successful inserts minus successful removes.
     len: u64,
     marker_slots: u64,
-    /// Deletes of voids still to be settled.
-    deferred: u64,
-    /// Settle deletes of voids as they come. On from the insert that found no way
-    /// to grow until the next growth step, so that a full filter does not go
-    /// through the whole table again for every delete that frees no slot.
-    settle_at_once: bool,
+    deletes: Deletes,
     /// Tokens kept although `len` no longer counts them. Only an illegal remove
     /// can cause any; dropping them instead could lose a live digest.
     surplus: u64,
     growths: u64,
     moved: u64,
     peak_scratch: u64,
+}
+
+/// How deletes of voids that cover several runs are treated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deletes {
+    /// Only the run at hand is changed. This many are still to be settled.
+    Deferred(u64),
+    /// Each is settled as it comes. From the insert that found no way to grow until
+    /// the next growth step, so that a full filter does not go through the whole
+    /// table again for every delete that frees no slot.
+    AtOnce,
 }
 
 /// Point-in-time measurements of a filter.
@@ -99,8 +105,7 @@ impl ZenoFilter {
             table: Table::new(slots, geo.w)?,
             len: 0,
             marker_slots: 0,
-            deferred: 0,
-            settle_at_once: false,
+            deletes: Deletes::Deferred(0),
             surplus: 0,
             growths: 0,
             moved: 0,
@@ -134,22 +139,15 @@ impl ZenoFilter {
         }
         let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
         let fresh = self.geo.fresh_code(h);
-        let place = self.table.find(slot);
-        let start = place.start;
-        let Some(end) = place.end else {
-            self.table.splice(slot, place, start, 0, &[fresh as u32])?;
-            self.len += 1;
-            return Ok(());
-        };
+        let run = self.table.find(slot);
         // Damage behind the insertion point can go unnoticed here: neighbours keep
         // different codes, so what did not decode before still does not.
-        let mut it = Entries::new(&self.table, start, end);
-        let mut at = start;
+        let mut it = Entries::new(&self.table, run);
+        let mut at = run.start;
         for e in it.by_ref() {
             if e.code == fresh {
                 let buf = encode_entry(fresh, e.count + 1, self.table.w());
-                self.table
-                    .splice(slot, place, e.at, e.len, buf.as_slice())?;
+                self.table.splice(run, e.at, e.len, buf.as_slice())?;
                 self.len += 1;
                 return Ok(());
             }
@@ -161,7 +159,7 @@ impl ZenoFilter {
         if it.broken {
             return Err(Error::Corrupted);
         }
-        self.table.splice(slot, place, at, 0, &[fresh as u32])?;
+        self.table.splice(run, at, 0, &[fresh as u32])?;
         self.len += 1;
         Ok(())
     }
@@ -190,7 +188,7 @@ impl ZenoFilter {
     /// step. Changes nothing if the stored data does not decode.
     pub(crate) fn stop_deferring(&mut self) -> Result<(), Error> {
         self.settle()?;
-        self.settle_at_once = true;
+        self.deletes = Deletes::AtOnce;
         Ok(())
     }
 
@@ -201,11 +199,11 @@ impl ZenoFilter {
     #[must_use]
     pub fn may_contain_hash(&self, h: u64) -> bool {
         let slot = self.geo.slot_of(self.geo.quotient(h)) as usize;
-        let place = self.table.find(slot);
-        let Some(end) = place.end else {
+        let run = self.table.find(slot);
+        if run.is_empty() {
             return false;
-        };
-        let mut it = Entries::new(&self.table, place.start, end);
+        }
+        let mut it = Entries::new(&self.table, run);
         let (w, fresh) = (self.table.w(), self.geo.fresh_code(h));
         // Undecodable data answers "maybe".
         it.any(|e| covers(e.code, fresh, w)) || it.marks().is_live() || it.broken
@@ -230,26 +228,22 @@ impl ZenoFilter {
     /// if the stored data does not decode.
     pub fn remove_known_hash(&mut self, h: u64) -> Result<(), Error> {
         let quotient = self.geo.quotient(h);
-        let slot = self.geo.slot_of(quotient) as usize;
-        let place = self.table.find(slot);
-        let Some(end) = place.end.filter(|_| self.len > 0) else {
+        let run = self.table.find(self.geo.slot_of(quotient) as usize);
+        if run.is_empty() || self.len == 0 {
             return Err(Error::NoMatch);
-        };
-        let start = place.start;
-        match longest_match(&self.table, start, end, self.geo.fresh_code(h)) {
+        }
+        match longest_match(&self.table, run, self.geo.fresh_code(h)) {
             Hit::Broken => return Err(Error::Corrupted),
             Hit::Entry(e) => {
                 let buf = encode_entry(e.code, e.count - 1, self.table.w());
-                self.table
-                    .splice(slot, place, e.at, e.len, buf.as_slice())?;
+                self.table.splice(run, e.at, e.len, buf.as_slice())?;
             }
             // Singles cover one run only and are never deferred.
-            Hit::Marks(_, marks) if self.settle_at_once && marks.singles == 0 => {
-                debug_assert!(self.deferred == 0);
+            Hit::Marks(_, marks) if self.deletes == Deletes::AtOnce && marks.singles == 0 => {
                 let change = void::remove_shortest(&mut self.table, &self.geo, quotient)?;
                 self.add_marker_slots(change);
             }
-            Hit::Marks(at, marks) => self.remove_void(Run { slot, start, end }, at, marks)?,
+            Hit::Marks(at, marks) => self.remove_void(run, at, marks)?,
         }
         self.len -= 1;
         if self.len == 0 && self.table.used > 0 {
@@ -265,7 +259,10 @@ impl ZenoFilter {
         let deferred = marks.consume().ok_or(Error::NoMatch)?;
         let change = void::write_marks(&mut self.table, run, at, marks)?;
         self.add_marker_slots(change);
-        self.deferred += u64::from(deferred);
+        match &mut self.deletes {
+            Deletes::Deferred(waiting) => *waiting += u64::from(deferred),
+            Deletes::AtOnce => debug_assert!(!deferred, "a delete left to nobody"),
+        }
         Ok(())
     }
 
@@ -329,18 +326,26 @@ impl ZenoFilter {
 
     fn finish_growth(&mut self, new: Geometry, plan: &growth::Plan) {
         self.geo = new;
-        self.settle_at_once = false;
+        self.deletes = Deletes::Deferred(self.deferred());
         self.marker_slots = plan.marker_slots as u64;
         self.growths += 1;
         self.moved = self.moved.saturating_add(plan.used as u64);
     }
 
+    /// Deletes still to be settled.
+    fn deferred(&self) -> u64 {
+        match self.deletes {
+            Deletes::Deferred(waiting) => waiting,
+            Deletes::AtOnce => 0,
+        }
+    }
+
     fn settle(&mut self) -> Result<(), Error> {
-        if self.deferred > 0 {
+        if self.deferred() > 0 {
             let done = void::clean_up(&mut self.table, &self.geo)?;
             self.add_marker_slots(done.marker_slots);
             self.surplus = self.surplus.saturating_add(done.unmatched);
-            self.deferred = 0;
+            self.deletes = Deletes::Deferred(0);
         }
         Ok(())
     }
@@ -374,7 +379,10 @@ impl ZenoFilter {
     fn reset(&mut self) {
         self.table.clear();
         self.marker_slots = 0;
-        self.deferred = 0;
+        // `AtOnce` outlasts this. Only growth ends it.
+        if self.deferred() > 0 {
+            self.deletes = Deletes::Deferred(0);
+        }
         self.surplus = 0;
     }
 
@@ -425,10 +433,10 @@ impl ZenoFilter {
         if marker_slots != self.marker_slots {
             return fail(self.marker_slots);
         }
-        if deferred != self.deferred {
-            return fail(self.deferred);
+        if deferred != self.deferred() {
+            return fail(self.deferred());
         }
-        if tokens != self.len + self.deferred + self.surplus {
+        if tokens != self.len + self.deferred() + self.surplus {
             return fail(self.len);
         }
         Ok(())
