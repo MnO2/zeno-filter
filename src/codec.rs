@@ -382,6 +382,51 @@ impl Marks {
     }
 }
 
+/// Overwrites the end count of an encoded marker section by a smaller one.
+///
+/// The section keeps its length and still decodes, with the same singles and drops.
+/// Forms without a field for the ends turn each missing one into an inside, so the
+/// inside count may come out higher, never lower. A section may say that there are
+/// no marks at all, which [`Marks::encode`] never writes.
+pub(crate) fn lower_ends(section: &mut [u32], ends: u64, w: u32) {
+    let (b, c) = (end_code(w) as u32, mid_code(w) as u32);
+    let low = w - w / 2;
+    let repack = |old: u32| (ends << low) as u32 | old & mask(low) as u32;
+    let first = section[0];
+    match section.len() {
+        1 | 2 => {
+            for (k, v) in section.iter_mut().enumerate() {
+                if *v == b && k as u64 >= ends {
+                    *v = c;
+                }
+            }
+        }
+        3 if first == b => section[1] = ends as u32,
+        4 if first == c && section[1] > 0 => section[2] = ends as u32,
+        3 => section[2] = repack(section[2]),
+        4 if first == c => section[2] = repack(section[2]),
+        _ => {
+            let more = 1u32 << (w - 1);
+            let mut at = 1;
+            if first == c {
+                // Past the singles.
+                while section[at] >= more {
+                    at += 1;
+                }
+                at += 1;
+            }
+            // Leading zeros fill the digits that are no longer needed.
+            let mut v = ends;
+            while section[at] >= more {
+                section[at] = more | v as u32 & (more - 1);
+                v >>= w - 1;
+                at += 1;
+            }
+            section[at] = v as u32;
+        }
+    }
+}
+
 fn put_varint<const N: usize>(out: &mut SlotBuf<N>, mut v: u64, w: u32) {
     let more = 1u64 << (w - 1);
     while v >= more {
@@ -599,7 +644,45 @@ mod tests {
         }
     }
 
-    /// Exhaustive over short marker sections: decoding is total and bounded.
+    #[test]
+    fn ends_are_lowered_in_place() {
+        let mut emptied = 0;
+        for w in [4, 5, 6, 7, 9, 16, 32] {
+            let v = samples(w);
+            for m in v.iter().flat_map(|&singles| {
+                let v = &v;
+                v.iter().flat_map(move |&ends| {
+                    v.iter().flat_map(move |&inside| {
+                        v.iter().map(move |&drops| Marks {
+                            singles,
+                            ends,
+                            inside,
+                            drops,
+                        })
+                    })
+                })
+            }) {
+                let fewer = v.iter().copied().chain(m.ends.checked_sub(1));
+                for ends in fewer.filter(|&x| x < m.ends) {
+                    let mut s = m.encode(w).as_slice().to_vec();
+                    lower_ends(&mut s, ends, w);
+                    let got = Marks::decode(read(&s), 0, s.len() - 1, w).unwrap();
+                    let want = Marks {
+                        ends,
+                        inside: got.inside,
+                        ..m
+                    };
+                    assert_eq!(got, want, "w={w} {m:?}");
+                    assert!(got.inside >= m.inside, "w={w} {m:?} {ends}");
+                    emptied += u32::from(got.is_empty());
+                }
+            }
+        }
+        assert!(emptied > 0);
+    }
+
+    /// Exhaustive over short marker sections: decoding is total and bounded, and
+    /// what decodes has no shorter encoding than ours.
     #[test]
     fn arbitrary_marker_sections_never_panic() {
         for w in 4..=5 {
@@ -609,7 +692,9 @@ mod tests {
                         .map(|k| (bits >> (w * k as u32) & mask(w)) as u32)
                         .collect();
                     let get = |k: usize| u64::from(*s.get(k).expect("read past the section"));
-                    let _ = Marks::decode(get, 0, len - 1, w);
+                    if let Some(m) = Marks::decode(get, 0, len - 1, w) {
+                        assert!(m.encode(w).as_slice().len() <= len, "w={w} {s:?}");
+                    }
                     let _ = decode_entry(get, 0, len - 1, w);
                 }
             }

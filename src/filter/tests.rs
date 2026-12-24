@@ -5,6 +5,7 @@ use crate::growth::PARTITIONS;
 use crate::internals::{remembered_bits, remove_eagerly, runs as image};
 use crate::rng::Rng;
 use crate::storage::{stride, FAIL_AFTER};
+use crate::table::SHIFTS;
 use std::collections::BTreeMap;
 
 #[path = "../../tests/support/prefix_model.rs"]
@@ -182,6 +183,130 @@ fn removes_settle_at_once_when_full() {
         a.grow_one().unwrap();
         assert!(!a.settle_at_once);
     }
+}
+
+/// The marks of all quotients once deletes are settled, and how many found no void.
+/// From the definition: each delete gives up the shortest void around it that is
+/// left. Lists every void, unlike the engine.
+fn settled_marks(f: &ZenoFilter) -> (Vec<Marks>, u64) {
+    let n = f.geo.quotients() as usize;
+    let mut marks = vec![Marks::default(); n];
+    for run in f.table.runs() {
+        let i = f.geo.quotient_at(run.slot as u64).unwrap();
+        marks[i as usize] = void::read_marks(&f.table, run).unwrap().1;
+    }
+    // voids[d][b]: those covering the b-th block of 2^d quotients.
+    let mut voids: Vec<_> = (0..=f.geo.q).map(|d| vec![0u64; n >> d]).collect();
+    let mut deletes = vec![0u64; n];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, m) in marks.iter_mut().enumerate() {
+        if i % 2 == 1 {
+            for _ in 0..m.ends {
+                let len = i + 1 - open.pop().unwrap();
+                assert!(len.is_power_of_two() && (i + 1) % len == 0);
+                voids[len.ilog2() as usize][i / len] += 1;
+            }
+        }
+        deletes[i] = m.drops + (open.len() as u64 - m.inside);
+        if i % 2 == 0 {
+            open.extend((0..m.ends).map(|_| i));
+        }
+        *m = Marks {
+            singles: m.singles,
+            ..Marks::default()
+        };
+    }
+    assert!(open.is_empty());
+    for (d, voids) in voids.iter_mut().enumerate().skip(1) {
+        deletes = deletes.chunks(2).map(|pair| pair.iter().sum()).collect();
+        for (b, count) in voids.iter_mut().enumerate() {
+            let given_up = deletes[b].min(*count);
+            deletes[b] -= given_up;
+            *count -= given_up;
+            let (first, last) = (b << d, (b << d) + (1 << d) - 1);
+            for m in &mut marks[first + 1..last] {
+                m.inside += *count;
+            }
+            marks[first].ends += *count;
+            marks[last].ends += *count;
+        }
+    }
+    (marks, deletes[0])
+}
+
+/// Settling leaves the marks that follow from the definition and does not touch the
+/// entries. It never shifts a cluster, or its time would not be linear.
+#[test]
+fn settling_matches_the_definition() {
+    let (mut settled, mut unmatched, mut gone, mut emptied, mut large) = (0, 0, 0, 0, 0);
+    for seed in 0..240 {
+        let mut rng = Rng(seed);
+        let (w, r) = (4 + rng.below(4) as u8, [1, 1, 2][rng.index(3)]);
+        let mut f = new(Config::new(6, w, r).with_auto_grow(false));
+        // One history in four also removes digests that are not there, from the
+        // other half of a void that was just removed.
+        let (legal, shape) = (rng.below(4) > 0, rng.below(4));
+        let few: Vec<u64> = (0..6).map(|_| rng.next()).collect();
+        let (mut live, mut last) = (Vec::new(), 0);
+        for step in 0..900 {
+            let h = match shape {
+                0 => rng.next(),
+                1 => few[rng.index(6)] ^ rng.next() >> (6 + rng.below(12)),
+                2 => few[rng.index(2)],
+                _ => rng.next() & 0xfc00_0000_0000_ffff | rng.below(4) << 50,
+            };
+            // Mostly inserts and growth first, so that there are voids to remove.
+            let young = step < 400;
+            match rng.below(100) {
+                0..=3 if f.geo.q < 12 => f.grow_one().unwrap(),
+                4..=9 if !legal => drop(f.remove_known_hash(last ^ 1 << (64 - f.geo.q))),
+                10..=60 if !live.is_empty() && (!young || f.is_loaded()) => {
+                    let oldest = rng.below(3) > 0;
+                    last = live.remove(if oldest { 0 } else { rng.index(live.len()) });
+                    let result = f.remove_known_hash(last);
+                    assert!(result.is_ok() || !legal);
+                }
+                _ if !f.is_loaded() => {
+                    f.insert_hash(h).unwrap();
+                    live.push(h);
+                }
+                _ => {}
+            }
+            if f.deferred == 0 || rng.below(12) > 0 {
+                continue;
+            }
+            let (marks, lost) = settled_marks(&f);
+            let mut want = Vec::new();
+            for run in f.table.runs() {
+                let (at, old) = void::read_marks(&f.table, run).unwrap();
+                let new = marks[f.geo.quotient_at(run.slot as u64).unwrap() as usize];
+                let mut slots: Vec<_> = (run.start..at).map(|p| f.table.get(p)).collect();
+                let section = new.encode(f.table.w());
+                slots.extend(section.as_slice().iter().map(|&v| u64::from(v)));
+                if slots.is_empty() {
+                    gone += 1;
+                } else {
+                    want.push((run.slot, slots));
+                }
+                emptied += u32::from(new.is_empty() && run.end + 1 - at > 2);
+                large += u32::from(old.ends >> f.geo.w > 0 && new.ends < old.ends);
+            }
+            let surplus = f.surplus;
+            SHIFTS.set(0);
+            f.settle().unwrap();
+            assert_eq!(SHIFTS.get(), 0);
+            let got: Vec<_> = image(&f).into_iter().map(|(s, _, v)| (s, v)).collect();
+            assert_eq!(got, want, "seed {seed}");
+            assert_eq!(f.surplus - surplus, lost, "seed {seed}");
+            // Also checks positions, offsets and the slot counts.
+            f.validate().unwrap();
+            settled += 1;
+            unmatched += u32::from(lost > 0);
+        }
+        assert!(!legal || live.iter().all(|&h| f.may_contain_hash(h)));
+    }
+    let seen = [settled, unmatched, gone, emptied, large];
+    assert!(settled > 1000 && seen.iter().all(|&n| n >= 5), "{seen:?}");
 }
 
 /// Every order of deleting every multiset of voids over eight quotients.

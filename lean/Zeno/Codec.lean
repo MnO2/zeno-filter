@@ -546,6 +546,479 @@ theorem markers_roundtrip {w : Nat} (hw : 4 ≤ w) (m : Marks) (hm : m ≠ {}) :
   match l, l5 with
   | x :: y :: z :: a :: more, _ => simp [decodeMarks, cb, r1, r2, r3, r4]
 
+/-! ### Lowering the ends of a stored section -/
+
+/-- Writes `v` over the varint in front, digit for digit. -/
+def putVarint (w : Nat) : Nat → List Nat → List Nat
+  | _, [] => []
+  | v, d :: rest =>
+    if d < 2 ^ (w - 1) then v :: rest
+    else (2 ^ (w - 1) + v % 2 ^ (w - 1)) :: putVarint w (v / 2 ^ (w - 1)) rest
+
+/-- Rewrites what follows the varint in front. -/
+def afterVarint (w : Nat) (f : List Nat → List Nat) : List Nat → List Nat
+  | [] => []
+  | d :: rest => if d < 2 ^ (w - 1) then d :: f rest else d :: afterVarint w f rest
+
+/-- `codec::lower_ends`, same cases. -/
+def lowerEnds (w e : Nat) (l : List Nat) : List Nat :=
+  let b := endCode w
+  let c := midCode w
+  let keep := fun k x => if x = b ∧ e ≤ k then c else x
+  let repack := fun z => pack w e (z % 2 ^ (w - w / 2))
+  match l with
+  | [] => []
+  | [x] => [keep 0 x]
+  | [x, y] => [keep 0 x, keep 1 y]
+  | [x, y, z] => if x = b then [x, e, z] else [x, y, repack z]
+  | x :: y :: z :: t :: more =>
+    if more = [] ∧ x = c then
+      if 0 < y then [x, y, e, t] else [x, y, repack z, t]
+    else if x = b then x :: putVarint w e (y :: z :: t :: more)
+    else x :: afterVarint w (putVarint w e) (y :: z :: t :: more)
+
+theorem putVarint_refines {w v u : Nat} {l rest : List Nat} (hw : 1 ≤ w)
+    (h : takeVarint w l = some (u, rest)) (hv : v ≤ u) (hl : ∀ x ∈ l, x < 2 ^ w) :
+    takeVarint w (putVarint w v l) = some (v, rest) ∧
+      (putVarint w v l).length = l.length ∧ ∀ x ∈ putVarint w v l, x < 2 ^ w := by
+  have pos := Nat.two_pow_pos (w - 1)
+  have dbl : 2 ^ w = 2 * 2 ^ (w - 1) := by
+    rw [← Nat.pow_succ']; congr 1; omega
+  induction l generalizing v u with
+  | nil => simp [takeVarint] at h
+  | cons d l ih =>
+    simp only [takeVarint] at h
+    simp only [putVarint]
+    split at h
+    · rename_i hd
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      rw [ite_eq_left hd]
+      refine ⟨by simp [takeVarint]; omega, by simp, fun x hx => ?_⟩
+      rcases List.mem_cons.mp hx with rfl | hx
+      · omega
+      · exact hl x (by simp [hx])
+    · rename_i hd
+      cases ht : takeVarint w l with
+      | none => simp [ht] at h
+      | some p =>
+        obtain ⟨u', rest'⟩ := p
+        simp only [ht, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨hu, rfl⟩ := h
+        have mu := Nat.mod_lt d pos
+        have hv' : v / 2 ^ (w - 1) ≤ u' := by
+          rw [← Nat.lt_succ_iff, Nat.div_lt_iff_lt_mul pos, Nat.succ_mul, Nat.mul_comm u']
+          omega
+        have ih := ih ht hv' fun x hx => hl x (by simp [hx])
+        rw [ite_eq_right hd]
+        refine ⟨?_, by simp [ih.2.1], fun x hx => ?_⟩
+        · simp only [takeVarint, ih.1]
+          rw [ite_eq_right (by omega)]
+          simp only [Option.map_some, Nat.add_mod_left, Nat.mod_mod, Nat.mod_add_div]
+        · have mv := Nat.mod_lt v pos
+          rcases List.mem_cons.mp hx with rfl | hx
+          · omega
+          · exact ih.2.2 x hx
+
+theorem afterVarint_refines {w u : Nat} {f : List Nat → List Nat} {l rest : List Nat}
+    (h : takeVarint w l = some (u, rest)) (hf : (f rest).length = rest.length)
+    (hr : ∀ x ∈ f rest, x < 2 ^ w) (hl : ∀ x ∈ l, x < 2 ^ w) :
+    takeVarint w (afterVarint w f l) = some (u, f rest) ∧
+      (afterVarint w f l).length = l.length ∧ ∀ x ∈ afterVarint w f l, x < 2 ^ w := by
+  induction l generalizing u with
+  | nil => simp [takeVarint] at h
+  | cons d l ih =>
+    have hd' := hl d (by simp)
+    simp only [takeVarint] at h
+    simp only [afterVarint]
+    split at h
+    · rename_i hd
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      rw [ite_eq_left hd]
+      refine ⟨by simp [takeVarint, hd], by simp [hf], fun x hx => ?_⟩
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact hd'
+      · exact hr x hx
+    · rename_i hd
+      cases ht : takeVarint w l with
+      | none => simp [ht] at h
+      | some p =>
+        obtain ⟨u', rest'⟩ := p
+        simp only [ht, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have ih := ih ht fun x hx => hl x (by simp [hx])
+        rw [ite_eq_right hd]
+        refine ⟨by simp [takeVarint, hd, ih.1], by simp [ih.2.1], fun x hx => ?_⟩
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact hd'
+        · exact ih.2.2 x hx
+
+theorem takeVarint_mem {w u : Nat} {l rest : List Nat} (h : takeVarint w l = some (u, rest)) :
+    ∀ x ∈ rest, x ∈ l := by
+  induction l generalizing u with
+  | nil => simp [takeVarint] at h
+  | cons d l ih =>
+    simp only [takeVarint] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨_, rfl⟩ := h
+      intro x hx; simp [hx]
+    · cases ht : takeVarint w l with
+      | none => simp [ht] at h
+      | some p =>
+        obtain ⟨u', rest'⟩ := p
+        simp only [ht, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨_, rfl⟩ := h
+        intro x hx; simp [ih ht x hx]
+
+/-- Fewer ends fit where the old section was, any number of times in a row. Only the
+inside count may change with them, and only upwards; `recount_refines` allows that. -/
+theorem lower_ends_refines {w e : Nat} (hw : 4 ≤ w) {l : List Nat} {m : Marks}
+    (hl : ∀ x ∈ l, x < 2 ^ w) (h : decodeMarks w l = some m) (he : e < m.ends) :
+    ∃ i, m.inside ≤ i ∧ decodeMarks w (lowerEnds w e l) = some { m with ends := e, inside := i } ∧
+      (lowerEnds w e l).length = l.length ∧ ∀ x ∈ lowerEnds w e l, x < 2 ^ w := by
+  have h16 : 2 ^ 4 ≤ 2 ^ w := Nat.pow_le_pow_right (by decide) hw
+  have bc : endCode w ≠ midCode w := by unfold endCode midCode; omega
+  have b1 : ¬ endCode w < midCode w := by unfold endCode midCode; omega
+  have bb : endCode w < 2 ^ w := by unfold endCode; omega
+  have cc : midCode w < 2 ^ w := by unfold midCode; omega
+  have two : ∀ x, x < 2 ^ w → ¬ x < midCode w → x = endCode w ∨ x = midCode w := by
+    intro x; unfold endCode midCode; omega
+  have re : ∀ z, z < 2 ^ w → e < z / 2 ^ (w - w / 2) →
+      pack w e (z % 2 ^ (w - w / 2)) < 2 ^ w := by
+    intro z hz hq
+    have a := Nat.div_add_mod z (2 ^ (w - w / 2))
+    have b := Nat.mul_le_mul_left (2 ^ (w - w / 2)) (Nat.le_of_lt hq)
+    unfold pack
+    rw [Nat.mul_comm]
+    omega
+  have un : ∀ z, pack w e (z % 2 ^ (w - w / 2)) / 2 ^ (w - w / 2) = e ∧
+      pack w e (z % 2 ^ (w - w / 2)) % 2 ^ (w - w / 2) = z % 2 ^ (w - w / 2) :=
+    fun z => unpack (Nat.mod_lt _ (Nat.two_pow_pos _))
+  match l, hl, h with
+  | [], _, h => simp [decodeMarks] at h
+  | [x], hl, h =>
+    simp only [decodeMarks] at h
+    split at h
+    · simp at h
+    rename_i hx
+    rcases two x (hl x (by simp)) hx with rfl | rfl
+    · rw [ite_eq_right bc] at h
+      simp only [Option.some.injEq] at h; subst h
+      simp only at he
+      obtain rfl : e = 0 := by omega
+      exact ⟨1, by simp, by simp [lowerEnds, decodeMarks], by simp [lowerEnds],
+        by simp [lowerEnds, cc]⟩
+    · simp only [ite_true, Option.some.injEq] at h; subst h; simp at he
+  | [x, y], hl, h =>
+    simp only [decodeMarks] at h
+    split at h
+    · simp at h
+    rename_i hx
+    rcases two x (hl x (by simp)) hx with rfl | rfl
+    · simp only [ne_eq, not_true_eq_false, false_and, ite_false, true_and] at h
+      split at h
+      · rename_i hy; subst hy
+        simp only [Option.some.injEq] at h; subst h
+        simp only at he
+        obtain rfl : e = 0 := by omega
+        refine ⟨2, by simp, ?_, by simp [lowerEnds], ?_⟩
+        · simp [lowerEnds, decodeMarks, bc.symm]
+        · simp [lowerEnds, cc, bc.symm]
+      · split at h
+        · rename_i hy; subst hy
+          simp only [Option.some.injEq] at h; subst h
+          simp only at he
+          rcases (by omega : e = 0 ∨ e = 1) with rfl | rfl
+          · refine ⟨2, by simp, ?_, by simp [lowerEnds], ?_⟩
+            · simp [lowerEnds, decodeMarks, bc.symm]
+            · simp [lowerEnds, cc]
+          · refine ⟨1, by simp, ?_, by simp [lowerEnds], ?_⟩
+            · simp [lowerEnds, decodeMarks, bc.symm, b1]
+            · simp [lowerEnds, cc, bb]
+        · simp at h
+    · simp only [bc.symm, ne_eq, not_false_eq_true, true_and, false_and, ite_false] at h
+      split at h
+      · simp only [Option.some.injEq] at h; subst h; simp at he
+      · split at h
+        · simp only [Option.some.injEq] at h; subst h; simp at he
+        · simp at h
+  | [x, y, z], hl, h =>
+    have hy := hl y (by simp)
+    have hz := hl z (by simp)
+    simp only [decodeMarks] at h
+    split at h
+    · simp at h
+    rename_i hx
+    rcases two x (hl x (by simp)) hx with rfl | rfl
+    · simp only [ite_true, Option.some.injEq] at h; subst h
+      simp only at he
+      refine ⟨z, by simp, by simp [lowerEnds, decodeMarks, b1], by simp [lowerEnds], ?_⟩
+      simp [lowerEnds, bb, hz]; omega
+    · rw [ite_eq_right bc.symm] at h
+      split at h
+      · rename_i h0
+        simp only [Option.some.injEq] at h; subst h
+        simp only at he
+        refine ⟨z % 2 ^ (w - w / 2), by simp, ?_, by simp [lowerEnds, bc.symm], ?_⟩
+        · simp [lowerEnds, decodeMarks, bc.symm, h0, un z]
+        · simp [lowerEnds, bc.symm, cc, hy, re z hz he]
+      · rename_i h0
+        simp only [Option.some.injEq] at h; subst h
+        simp only at he
+        refine ⟨0, by simp, ?_, by simp [lowerEnds, bc.symm], ?_⟩
+        · simp [lowerEnds, decodeMarks, bc.symm, h0, un z]
+        · simp [lowerEnds, bc.symm, cc, hy, re z hz he]
+  | x :: y :: z :: t :: more, hl, h =>
+    have hy := hl y (by simp)
+    have hz := hl z (by simp)
+    have ht := hl t (by simp)
+    have tail : ∀ v ∈ y :: z :: t :: more, v < 2 ^ w := fun v hv => hl v (List.mem_cons_of_mem _ hv)
+    -- A list as long as this one is read by the same case.
+    have again : ∀ l' : List Nat, l'.length = (y :: z :: t :: more).length →
+        ∃ y' z' t' more', l' = y' :: z' :: t' :: more' ∧ (more' = [] ↔ more = []) := by
+      intro l' hl'
+      match l', hl' with
+      | y' :: z' :: t' :: more', hl' =>
+        refine ⟨y', z', t', more', rfl, ?_⟩
+        rw [← List.length_eq_zero_iff, ← List.length_eq_zero_iff]
+        simp only [List.length_cons] at hl'; omega
+    simp only [decodeMarks] at h
+    split at h
+    · simp at h
+    rename_i hx
+    rcases two x (hl x (by simp)) hx with rfl | rfl
+    · simp only [bc, and_false, ite_false, ite_true] at h
+      cases h1 : takeVarint w (y :: z :: t :: more) with
+      | none => simp [h1] at h
+      | some p =>
+        obtain ⟨e0, r1⟩ := p
+        simp only [h1, Option.bind_eq_bind, Option.bind_some] at h
+        cases h2 : takeVarint w r1 with
+        | none => simp [h2] at h
+        | some p =>
+          obtain ⟨i0, r2⟩ := p
+          simp only [h2, Option.bind_some] at h
+          split at h
+          · rename_i hr
+            simp only [Option.some.injEq] at h; subst h
+            simp only at he
+            have pr := putVarint_refines (by omega) h1 (Nat.le_of_lt he) tail
+            obtain ⟨y', z', t', more', eq, em⟩ := again _ pr.2.1
+            refine ⟨i0, by simp, ?_, ?_, ?_⟩
+            · simp only [lowerEnds, bc, and_false, ite_false, ite_true]
+              rw [eq] at pr ⊢
+              simp [decodeMarks, b1, bc, pr.1, h2, hr]
+            · simp only [lowerEnds, bc, and_false, ite_false, ite_true, List.length_cons, pr.2.1]
+            · simp only [lowerEnds, bc, and_false, ite_false, ite_true]
+              intro v hv
+              rcases List.mem_cons.mp hv with rfl | hv
+              · exact bb
+              · exact pr.2.2 v hv
+          · simp at h
+    · simp only [and_true] at h
+      by_cases hm : more = []
+      · subst hm
+        simp only [ite_true] at h
+        split at h
+        · rename_i h0
+          simp only [Option.some.injEq] at h; subst h
+          simp only at he
+          refine ⟨t, by simp, by simp [lowerEnds, decodeMarks, h0], by simp [lowerEnds, h0], ?_⟩
+          simp [lowerEnds, h0, cc, hy, ht]; omega
+        · rename_i h0
+          simp only [Option.some.injEq] at h; subst h
+          simp only at he
+          refine ⟨t, by simp, by simp [lowerEnds, decodeMarks, h0, un z], by simp [lowerEnds, h0], ?_⟩
+          simp [lowerEnds, h0, cc, hy, ht, re z hz he]
+      · simp only [hm, bc.symm, ite_false] at h
+        cases h1 : takeVarint w (y :: z :: t :: more) with
+        | none => simp [h1] at h
+        | some p =>
+          obtain ⟨s0, r1⟩ := p
+          simp only [h1, Option.bind_eq_bind, Option.bind_some] at h
+          cases h2 : takeVarint w r1 with
+          | none => simp [h2] at h
+          | some p =>
+            obtain ⟨e0, r2⟩ := p
+            simp only [h2, Option.bind_some] at h
+            cases h3 : takeVarint w r2 with
+            | none => simp [h3] at h
+            | some p =>
+              obtain ⟨i0, r3⟩ := p
+              simp only [h3, Option.bind_some] at h
+              cases h4 : takeVarint w r3 with
+              | none => simp [h4] at h
+              | some p =>
+                obtain ⟨d0, r4⟩ := p
+                simp only [h4, Option.bind_some] at h
+                split at h
+                · rename_i hr
+                  simp only [Option.some.injEq] at h; subst h
+                  simp only at he
+                  have pr := putVarint_refines (by omega) h2 (Nat.le_of_lt he)
+                    fun v hv => tail v (takeVarint_mem h1 v hv)
+                  have ar := afterVarint_refines h1 pr.2.1 pr.2.2 tail
+                  obtain ⟨y', z', t', more', eq, em⟩ := again _ ar.2.1
+                  refine ⟨i0, by simp, ?_, ?_, ?_⟩
+                  · simp only [lowerEnds, hm, bc.symm, false_and, ite_false]
+                    rw [eq] at ar ⊢
+                    simp [decodeMarks, bc.symm, em, hm, ar.1, pr.1, h3, h4, hr]
+                  · simp only [lowerEnds, hm, bc.symm, false_and, ite_false, List.length_cons,
+                      ar.2.1]
+                  · simp only [lowerEnds, hm, bc.symm, false_and, ite_false]
+                    intro v hv
+                    rcases List.mem_cons.mp hv with rfl | hv
+                    · exact cc
+                    · exact ar.2.2 v hv
+                · simp at h
+
+theorem varint_mono {w : Nat} (hw : 2 ≤ w) {a b : Nat} (h : a ≤ b) :
+    (varint w hw a).length ≤ (varint w hw b).length := by
+  induction b using Nat.strongRecOn generalizing a with
+  | _ b ih =>
+    have pos := Nat.two_pow_pos (w - 1)
+    unfold varint
+    by_cases ha : a < 2 ^ (w - 1)
+    · rw [dite_eq_left ha]; split <;> simp
+    · rw [dite_eq_right ha, dite_eq_right (by omega)]
+      have := ih (b / 2 ^ (w - 1)) (Nat.div_lt_self (by omega) (Nat.one_lt_two_pow (by omega)))
+        (Nat.div_le_div_right h)
+      simpa using this
+
+theorem ite_length {p : Prop} [Decidable p] {a b : List Nat} {n : Nat}
+    (h1 : p → a.length ≤ n) (h2 : b.length ≤ n) : (if p then a else b).length ≤ n := by
+  by_cases h : p
+  · rw [ite_eq_left h]; exact h1 h
+  · rw [ite_eq_right h]; exact h2
+
+theorem length_ite {p : Prop} [Decidable p] {a b : List Nat} {n : Nat}
+    (h1 : p → n ≤ a.length) (h2 : n ≤ b.length) : n ≤ (if p then a else b).length := by
+  by_cases h : p
+  · rw [ite_eq_left h]; exact h1 h
+  · rw [ite_eq_right h]; exact h2
+
+/-- What fits a form with up to two slots takes no more than that. -/
+theorem short_length {w : Nat} (hw : 2 ≤ w) {s e i n : Nat} (hn : n ≤ 2)
+    (h : s = 0 ∧ e + i ≤ n ∨ n = 2 ∧ s ≤ 1 ∧ e = 0 ∧ i = 0) :
+    (encodeFields w hw s e i 0).length ≤ n := by
+  have z : encodeFields w hw 0 0 0 0 = [] := rfl
+  have c : encodeFields w hw 0 0 1 0 = [midCode w] := rfl
+  have b : encodeFields w hw 0 1 0 0 = [endCode w] := rfl
+  have cb : encodeFields w hw 1 0 0 0 = [midCode w, endCode w] := rfl
+  have bc : encodeFields w hw 0 1 1 0 = [endCode w, midCode w] := rfl
+  have cc : encodeFields w hw 0 0 2 0 = [midCode w, midCode w] := rfl
+  have bb : encodeFields w hw 0 2 0 0 = [endCode w, endCode w] := rfl
+  rcases h with ⟨rfl, h⟩ | ⟨rfl, h, rfl, rfl⟩
+  · have he : e = 0 ∨ e = 1 ∨ e = 2 := by omega
+    have hi : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases he with rfl | rfl | rfl <;> rcases hi with rfl | rfl | rfl <;>
+      first
+      | omega
+      | simp only [z, c, b, bc, cc, bb, List.length_cons, List.length_nil]; omega
+  · have hs : s = 0 ∨ s = 1 := by omega
+    rcases hs with rfl | rfl
+    · rw [z]; decide
+    · rw [cb]; exact Nat.le_refl 2
+
+/-- The same for the longer forms, in the order of `encodeFields`. -/
+theorem long_length {w : Nat} (hw : 4 ≤ w) {s e i d n : Nat} (hn : 3 ≤ n)
+    (h : s = 0 ∧ d = 0 ∧ e < 2 ^ w ∧ i < 2 ^ w ∨
+      s = 0 ∧ d = 0 ∧ 1 + (varint w (by omega) e).length + (varint w (by omega) i).length ≤ n ∨
+      d = 0 ∧ s < 2 ^ w ∧ e < 2 ^ (w / 2) ∧ i < 2 ^ (w - w / 2) ∨
+      s = 0 ∧ i = 0 ∧ e < 2 ^ (w / 2) ∧ d < 2 ^ (w - w / 2) ∨
+      4 ≤ n ∧ d = 0 ∧ s < 2 ^ w ∧ e < 2 ^ w ∧ i < 2 ^ w ∨
+      4 ≤ n ∧ s = 0 ∧ e < 2 ^ (w / 2) ∧ d < 2 ^ (w - w / 2) ∧ i < 2 ^ w ∨
+      4 ≤ n ∧ 1 + (varint w (by omega) s).length + (varint w (by omega) e).length +
+        (varint w (by omega) i).length + (varint w (by omega) d).length ≤ n) :
+    (encodeFields w (by omega) s e i d).length ≤ n := by
+  have pos : 0 < 2 ^ w := Nat.two_pow_pos w
+  have hhw : 2 ^ (w / 2) ≤ 2 ^ w := Nat.pow_le_pow_right (by decide) (by omega)
+  have hlw : 2 ^ (w - w / 2) ≤ 2 ^ w := Nat.pow_le_pow_right (by decide) (by omega)
+  have n0 : 0 ≤ n := Nat.zero_le _
+  have n1 : 1 ≤ n := by omega
+  have n2 : 2 ≤ n := by omega
+  unfold encodeFields
+  refine ite_length (fun _ => n0) (ite_length (fun _ => n1) (ite_length (fun _ => n1)
+    (ite_length (fun _ => n2) (ite_length (fun _ => n2) (ite_length (fun _ => n2)
+    (ite_length (fun _ => n2) ?_))))))
+  rcases h with ⟨h1, h2, h3⟩ | ⟨h1, h2, h3⟩ | ⟨h1, h2, h3, h4⟩ | h | ⟨n4, h⟩ | ⟨n4, h⟩ | ⟨n4, h⟩
+  · rw [ite_eq_left ⟨h1, h2⟩, ite_eq_left h3]; exact hn
+  · rw [ite_eq_left ⟨h1, h2⟩]
+    refine ite_length (fun _ => hn) ?_
+    simp only [List.length_cons, List.length_append]; omega
+  · refine ite_length (fun _ => ?_) ?_
+    · rw [ite_eq_left ⟨by omega, by omega⟩]; exact hn
+    · rw [ite_eq_left ⟨h1, h2, h3, h4⟩]; exact hn
+  · refine ite_length (fun _ => ?_) (ite_length (fun _ => hn) ?_)
+    · rw [ite_eq_left ⟨by omega, by omega⟩]; exact hn
+    · rw [ite_eq_left h]; exact hn
+  · refine ite_length (fun _ => ?_) (ite_length (fun _ => hn) (ite_length (fun _ => hn) ?_))
+    · rw [ite_eq_left ⟨by omega, by omega⟩]; exact hn
+    · rw [ite_eq_left h]; exact n4
+  · refine ite_length (fun _ => ?_) (ite_length (fun _ => hn) (ite_length (fun _ => hn)
+      (ite_length (fun _ => n4) ?_)))
+    · rw [ite_eq_left ⟨by omega, by omega⟩]; exact hn
+    · rw [ite_eq_left h]; exact n4
+  · refine ite_length (fun _ => ite_length (fun _ => hn) ?_) (ite_length (fun _ => hn)
+      (ite_length (fun _ => hn) (ite_length (fun _ => n4) (ite_length (fun _ => n4) ?_))))
+    all_goals simp only [List.length_cons, List.length_append]; omega
+
+/-- Lower counts never need more slots, so what is left of a section fits where the
+section was. -/
+theorem lower_marks_fit {w : Nat} (hw : 4 ≤ w) {m m' : Marks} (hs : m'.singles ≤ m.singles)
+    (he : m'.ends ≤ m.ends) (hi : m'.inside ≤ m.inside) (hd : m'.drops ≤ m.drops) :
+    (encodeMarks w (by omega) m').length ≤ (encodeMarks w (by omega) m).length := by
+  obtain ⟨s, e, i, d⟩ := m
+  obtain ⟨s', e', i', d'⟩ := m'
+  simp only at hs he hi hd
+  simp only [encodeMarks]
+  have short : ∀ n, n ≤ 2 → d = 0 → (s = 0 ∧ e + i ≤ n ∨ n = 2 ∧ s ≤ 1 ∧ e = 0 ∧ i = 0) →
+      (encodeFields w (by omega) s' e' i' d').length ≤ n := by
+    intro n hn h0 h
+    obtain rfl : d' = 0 := by omega
+    exact short_length _ hn (by omega)
+  have ls := varint_mono (w := w) (by omega) hs
+  have le := varint_mono (w := w) (by omega) he
+  have li := varint_mono (w := w) (by omega) hi
+  have ld := varint_mono (w := w) (by omega) hd
+  have ls1 := varint_length (w := w) (by omega) s
+  have le1 := varint_length (w := w) (by omega) e
+  have li1 := varint_length (w := w) (by omega) i
+  have ld1 := varint_length (w := w) (by omega) d
+  conv => rhs; unfold encodeFields
+  -- What fitted the old form still does.
+  refine length_ite (fun h => short 0 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 1 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 1 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 2 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 2 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 2 (by omega) h.2.2.2 (by omega)) ?_
+  refine length_ite (fun h => short 2 (by omega) h.2.2.2 (by omega)) ?_
+  clear short
+  refine length_ite (fun a => length_ite (fun b => ?_) ?_) (length_ite (fun a => ?_)
+    (length_ite (fun a => ?_) (length_ite (fun a => ?_) (length_ite (fun a => ?_) ?_))))
+  · exact long_length hw (Nat.le_refl 3) (.inl (by omega))
+  · have : (endCode w :: (varint w (by omega) e ++ varint w (by omega) i)).length =
+        1 + (varint w (by omega) e).length + (varint w (by omega) i).length := by
+      simp only [List.length_cons, List.length_append]; omega
+    rw [this]
+    exact long_length hw (by omega) (.inr (.inl (by omega)))
+  · exact long_length hw (Nat.le_refl 3) (.inr (.inr (.inl (by omega))))
+  · exact long_length hw (Nat.le_refl 3) (.inr (.inr (.inr (.inl (by omega)))))
+  · exact long_length hw (Nat.le_succ 3) (.inr (.inr (.inr (.inr (.inl
+      ⟨Nat.le_refl 4, by omega⟩)))))
+  · exact long_length hw (Nat.le_succ 3) (.inr (.inr (.inr (.inr (.inr (.inl
+      ⟨Nat.le_refl 4, by omega⟩))))))
+  · have : (midCode w :: (varint w (by omega) s ++ (varint w (by omega) e ++
+        (varint w (by omega) i ++ varint w (by omega) d)))).length =
+        1 + (varint w (by omega) s).length + (varint w (by omega) e).length +
+          (varint w (by omega) i).length + (varint w (by omega) d).length := by
+      simp only [List.length_cons, List.length_append]; omega
+    rw [this]
+    exact long_length hw (by omega) (.inr (.inr (.inr (.inr (.inr (.inr (by omega)))))))
+
 theorem marks_start {w : Nat} (hw : 2 ≤ w) (m : Marks) :
     ∀ x ∈ (encodeMarks w hw m).head?, midCode w ≤ x := by
   have h : midCode w ≤ endCode w := by unfold endCode midCode; omega

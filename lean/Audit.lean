@@ -45,6 +45,8 @@ import Zeno
 #print axioms Zeno.decode_consumes_positive
 #print axioms Zeno.varint_roundtrip
 #print axioms Zeno.markers_roundtrip
+#print axioms Zeno.lower_ends_refines
+#print axioms Zeno.lower_marks_fit
 #print axioms Zeno.run_roundtrip
 #print axioms Zeno.packed_set_get
 #print axioms Zeno.other_bits_unchanged
@@ -89,6 +91,7 @@ import Zeno
 #print axioms Zeno.unread_prefix_protected
 #print axioms Zeno.backward_cursor_decreases
 #print axioms Zeno.spread_refines
+#print axioms Zeno.compact_refines
 #print axioms Zeno.plan_fits
 #print axioms Zeno.migrate_once
 #print axioms Zeno.error_preserves_live

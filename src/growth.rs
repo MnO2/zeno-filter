@@ -25,7 +25,8 @@
 //! spreading, no run is written past the position it is read from.
 
 use crate::codec::{
-    decode_entry, encode_entry, entry_len, mid_code, sacrifice, Marks, Split, MAX_MARK_SLOTS,
+    decode_entry, encode_entry, entry_len, mid_code, sacrifice, Marks, SlotBuf, Split,
+    MAX_MARK_SLOTS,
 };
 use crate::error::Error;
 use crate::geometry::Geometry;
@@ -210,7 +211,7 @@ pub(crate) fn commit(table: &mut Table, old: &Geometry, new: &Geometry, plan: &P
     let bottom = gather(table, old, new, top);
     debug_assert_eq!(top - bottom, plan.used);
     table.width = new.w;
-    let end = spread(table, bottom);
+    let end = spread(table, bottom, |_, _| None);
     debug_assert!(end <= top);
     table.used = plan.used as u64;
 }
@@ -559,12 +560,21 @@ fn move_down(table: &mut Table, buf: &mut [u32; CHUNK], from: usize, to: usize, 
     }
 }
 
-/// Drops the runs packed from `read` on at their final positions, lowest first,
-/// and rebuilds every offset. Returns the slot after the last run.
+/// Moves every run down to its final position, lowest first, and rebuilds the
+/// offsets. Returns the slot after the last run.
 ///
-/// Final ends never lie after the packed ones, so a word of run ends has been
-/// taken out of storage by the time the first new bit goes into it.
-fn spread(table: &mut Table, mut read: usize) -> usize {
+/// The runs are packed from `read` on, or `read` is 0 and each is where it belongs
+/// or right after the one before. `marks` may shorten a run: it returns where the
+/// marker section starts and a new one that is no longer. A run left with no slots
+/// disappears.
+///
+/// No run ends later than before, so a word of run ends has been taken out of
+/// storage by the time the first new bit goes into it.
+pub(crate) fn spread(
+    table: &mut Table,
+    mut read: usize,
+    mut marks: impl FnMut(&Table, Run) -> Option<(usize, SlotBuf<MAX_MARK_SLOTS>)>,
+) -> usize {
     let mut buf = [0; CHUNK];
     let mut ends = BitsOut::new(Directory::set_ends);
     let (mut unit, mut bits) = (read / UNIT, 0);
@@ -587,15 +597,32 @@ fn spread(table: &mut Table, mut read: usize) -> usize {
             }
             let end = unit * UNIT + bits.trailing_zeros() as usize;
             bits &= bits - 1;
+            read = read.max(slot);
             let start = slot.max(next);
             debug_assert!(start <= read);
-            let len = end + 1 - read;
+            let run = Run {
+                slot,
+                start: read,
+                end,
+            };
+            let new = marks(table, run);
+            let mut len = new.as_ref().map_or(end + 1, |&(at, _)| at) - read;
             if start != read {
                 move_down(table, &mut buf, read, start, len);
             }
-            next = start + len;
-            ends.set(&mut table.dir, next - 1);
+            if let Some((_, new)) = new {
+                table.dir.write(start + len, new.as_slice());
+                len += new.as_slice().len();
+                debug_assert!(read + len <= end + 1);
+            }
             read = end + 1;
+            if len > 0 {
+                next = start + len;
+                ends.set(&mut table.dir, next - 1);
+            } else {
+                let others = table.dir.occupied(u) & !(1 << (slot % UNIT));
+                table.dir.set_occupied(u, others);
+            }
         }
     }
     ends.flush(&mut table.dir);

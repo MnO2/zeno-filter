@@ -14,6 +14,13 @@ use crate::error::Error;
 use crate::rank_select::select;
 use crate::storage::{Directory, SATURATED, UNIT};
 
+#[cfg(test)]
+thread_local! {
+    /// Times a slot was opened or closed on this thread, which shifts the rest of
+    /// its cluster.
+    pub(crate) static SHIFTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Packed runs without any notion of geometry or digests.
 pub(crate) struct Table {
     pub dir: Directory,
@@ -164,6 +171,8 @@ impl Table {
         new: &[u32],
     ) -> Result<(), Error> {
         debug_assert_eq!(place, self.find(s));
+        #[cfg(test)]
+        SHIFTS.set(SHIFTS.get() + new.len().abs_diff(old) as u32);
         let Place { start, mut end } = place;
         if new.len() > old {
             let from = at + old;
@@ -353,26 +362,6 @@ impl Table {
         }
     }
 
-    /// Largest occupied canonical slot below `s`.
-    pub fn occupied_before(&self, s: usize) -> Option<usize> {
-        let mut u = s / UNIT;
-        let mut bits = if u < self.dir.units() {
-            self.dir.occupied(u) & mask((s % UNIT) as u32)
-        } else {
-            0
-        };
-        loop {
-            if bits != 0 {
-                return Some(u * UNIT + 63 - bits.leading_zeros() as usize);
-            }
-            if u == 0 {
-                return None;
-            }
-            u -= 1;
-            bits = self.dir.occupied(u);
-        }
-    }
-
     pub fn clear(&mut self) {
         self.dir.zero();
         self.used = 0;
@@ -447,6 +436,57 @@ impl Iterator for CheckedRuns<'_> {
             None => return Some(Err(Error::Corrupted)),
         }
         Some(Ok(run))
+    }
+}
+
+/// Backward cursor over runs. Like [`Runs`] it does without the offsets.
+pub(crate) struct RunsDown {
+    unit: usize,
+    occupied: u64,
+    ends_unit: usize,
+    ends: u64,
+    /// Where the next run ends.
+    end: Option<usize>,
+}
+
+impl RunsDown {
+    pub fn new(table: &Table) -> Self {
+        let units = table.dir.units();
+        let mut runs = Self {
+            unit: units,
+            occupied: 0,
+            ends_unit: units,
+            ends: 0,
+            end: None,
+        };
+        runs.end = runs.lower_end(table);
+        runs
+    }
+
+    fn lower_end(&mut self, table: &Table) -> Option<usize> {
+        while self.ends == 0 {
+            self.ends_unit = self.ends_unit.checked_sub(1)?;
+            self.ends = table.dir.ends(self.ends_unit);
+        }
+        let lane = 63 - self.ends.leading_zeros() as usize;
+        self.ends ^= 1 << lane;
+        Some(self.ends_unit * UNIT + lane)
+    }
+
+    /// The highest run not visited yet. Neither bitmap may have changed since the
+    /// cursor was made.
+    pub fn next(&mut self, table: &Table) -> Option<Run> {
+        while self.occupied == 0 {
+            self.unit = self.unit.checked_sub(1)?;
+            self.occupied = table.dir.occupied(self.unit);
+        }
+        let lane = 63 - self.occupied.leading_zeros() as usize;
+        self.occupied ^= 1 << lane;
+        let slot = self.unit * UNIT + lane;
+        let end = self.end?;
+        self.end = self.lower_end(table);
+        let start = self.end.map_or(slot, |e| slot.max(e + 1));
+        Some(Run { slot, start, end })
     }
 }
 

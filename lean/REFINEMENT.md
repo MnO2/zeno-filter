@@ -39,9 +39,11 @@ cargo test --features internals --test lean_vectors
 | P4 | `insert_slot` `erase_decode` `shift_preserves_others` `shift_ends` `shift_offsets` | 插入或移除一槽只移動到第一個空槽為止，offset 恰好各加一 | `Table::{open,close}` | `random_splices…`、`boundary_shapes` |
 | P5 | `dyadic_laminar` `singleton_escape` `innermost_is_longest` `void_double_cover` | 標記計數即 void 區間；端點比穿過者短；倍增可就地完成 | `Marks::split` | `split_matches_the_interval_definition` |
 | P5 | `defer_live` `defer_consume` `singles_consume` | 延遲刪除的狀態轉換 | `Marks::{is_live,consume}` | `short_operation_strings_exhaustively` |
-| P5 | `scan_refines` `ends_after` `recount_refines` `cleanup_exact` | 兩趟清理恰好得到存活 void 的精確標記，合法歷史無未配對刪除 | `void::clean_up` | `lazy_equals_eager`、`small_void_forests_exhaustively` |
+| P5 | `scan_refines` `ends_after` `recount_refines` `cleanup_exact` | 兩趟清理恰好得到存活 void 的精確標記，合法歷史無未配對刪除。第一趟之後的 `inside` 偏高多少都不影響結果 | `void::{match_deletes,recount_inside}` | `settling_matches_the_definition`、`lazy_equals_eager`、`small_void_forests_exhaustively` |
+| P5 | `lower_ends_refines` `lower_marks_fit` | 端點可以原地改小：長度、`singles`、`drops` 不變，`inside` 只會偏高，可連續改多次。標記變少時編碼不會變長 | `codec::lower_ends` `Marks::encode` | `ends_are_lowered_in_place`、`every_smaller_mark_fits` |
 | P5 | `eager_delete_refines` `settled_need` | 立即刪除與批次清理都不讓其他 digest 失去覆蓋 | `void::remove_shortest` | 同上 |
 | P6 | `plan_fits` `gather_refines` `unread_prefix_protected` `backward_cursor_decreases` `spread_refines` `migrate_once` | 在規劃的頂端之內，原地搬移不覆寫未讀資料，每個 run 恰好到位一次 | `growth::{plan,gather,spread}` | `in_place_equals_out_of_place` |
+| P6 | `compact_refines` | 每個 run 都不變長時，一趟往左壓緊不會覆寫還沒讀的 run，空的 run 消失，其餘恰好到位 | `growth::spread`（由 `void::recount_inside` 呼叫） | `spreading_closes_gaps` |
 | P6 | `stretch_preserves` `sacrifice_refines` | 改寫後的 run 列表就是新狀態的實體映像 | `commit` | 同上與共同向量 |
 | P6 | `error_preserves_live` | 變寬中途停在任何一塊，所有槽的內容不變 | `growth::prepare` | `every_allocation_can_fail` |
 | P6 | `image_wf` `physical_run` | 經 offset、rank/select 與解碼查到的 run，正是狀態中的 run | 整體布局 | 共同向量逐槽比對 |
@@ -68,3 +70,4 @@ cargo test --features internals --test lean_vectors
 8. 非法刪除（`surplus`）與負載判斷不在模型內，包括何時擴張、何時改為清理。模型只證明清理在任何時候都安全。
 9. 模型的「當場結清」是刪除後掃過全部 quotient 的 `clean`；Rust 的 `remove_shortest` 只找出最短的 void 並改它覆蓋的 run。兩者結果相同只有逐槽測試。
 10. 模型的狀態一律可解碼，occupied 與 run-end 必定成對，沒有損壞的資料。`Error::Corrupted` 的各條路徑（`docs/decisions.md` D15）只有測試；合法狀態必定通過 `Table::checked_runs`，也只有測試。
+11. 清理的三段各自有證明：標記的配對與重算、端點原地改小、run 往左壓緊。沒有一條定理把它們合成「記憶體中的清理得到 `clean` 的實體映像」，靠 `settling_matches_the_definition` 與共同向量連接。模型的第一趟先收集全部配對再一次扣除端點，Rust 邊走邊扣。

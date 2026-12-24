@@ -1,4 +1,6 @@
 use super::*;
+use crate::codec::SlotBuf;
+use crate::growth::spread;
 use crate::rng::Rng;
 use std::collections::BTreeMap;
 
@@ -68,6 +70,11 @@ impl Naive {
         }
         assert_eq!(t.used as usize, slots.iter().flatten().count());
         assert_eq!(t.runs().collect::<Vec<_>>(), spans);
+        let mut down = RunsDown::new(t);
+        for r in spans.iter().rev() {
+            assert_eq!(down.next(t), Some(*r));
+        }
+        assert_eq!(down.next(t), None);
         for r in &spans {
             let place = Place {
                 start: r.start,
@@ -129,6 +136,46 @@ fn random_splices_match_the_naive_layout() {
         }
         n.check(&t);
     }
+}
+
+/// Cutting the tails of many runs at once and closing all gaps in one pass.
+#[test]
+fn spreading_closes_gaps() {
+    let mut gone = 0;
+    for seed in 0..300 {
+        let mut rng = Rng(seed);
+        let (w, reach) = ([4, 7, 16][rng.index(3)], [20, 130, 500][rng.index(3)]);
+        let mut t = Table::new(640, w).unwrap();
+        let mut n = Naive::default();
+        while t.used < 40 + seed {
+            let (s, at, _, new) = random_run(&mut rng, &n, w.into(), reach, 7);
+            n.splice(&mut t, s, at, 0, &new);
+        }
+        let (every, mut freed) = (1 + rng.below(4), 0);
+        spread(&mut t, 0, |_, run| {
+            if rng.below(every) > 0 {
+                return None;
+            }
+            let keep = rng.index(run.end + 2 - run.start);
+            let mut tail = SlotBuf::new();
+            for _ in 0..rng.index((run.end + 2 - run.start - keep).min(5)) {
+                tail.push(rng.below(1 << w.min(30)));
+            }
+            let slots = n.0.get_mut(&run.slot).unwrap();
+            let before = slots.len();
+            slots.truncate(keep);
+            slots.extend(tail.as_slice());
+            freed += before - slots.len();
+            if slots.is_empty() {
+                n.0.remove(&run.slot);
+                gone += 1;
+            }
+            Some((run.start + keep, tail))
+        });
+        t.used -= freed as u64;
+        n.check(&t);
+    }
+    assert!(gone > 100, "{gone}");
 }
 
 /// Offsets around the saturation value, and runs across many units.

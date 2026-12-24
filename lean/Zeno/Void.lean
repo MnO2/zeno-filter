@@ -546,14 +546,14 @@ theorem ends_after (V D : Count) (q k : Nat) (v s : Bits) (l r t t' : Nat)
 
 /-! ### Clean-up, pass 2 -/
 
-/-- Left to right: recomputes the inside counts from the ends. -/
+/-- Left to right: recomputes the inside counts from the ends and forgets the drops. -/
 def recount : Nat → List (Bits × Marks) → List (Bits × Marks) × Nat
   | o, [] => ([], o)
   | o, (i, m) :: rest =>
     let o1 := if odd i then o - m.ends else o
     let o2 := if odd i then o1 else o1 + m.ends
     let (rest, o3) := recount o2 rest
-    ((i, { m with inside := min m.inside o1 }) :: rest, o3)
+    ((i, { m with inside := min m.inside o1, drops := 0 }) :: rest, o3)
 
 theorem recount_append (o : Nat) (a b : List (Bits × Marks)) :
     recount o (a ++ b) = ((recount o a).1 ++ (recount (recount o a).2 b).1,
@@ -567,9 +567,9 @@ def exact (V : Count) (k : Nat) (v : Bits) (c : Ctx) : List (Bits × Marks) :=
   stored V (fun _ => 0) k v c
 
 theorem recount_refines (V : Count) (k : Nat) (v : Bits) (c : Ctx) (hc : c.Ok v)
-    (up : Bits → Nat) (hu : ∀ s, s.length = k → (Ctx.down V c v s).through ≤ up (v ++ s)) :
+    (up dr : Bits → Nat) (hu : ∀ s, s.length = k → (Ctx.down V c v s).through ≤ up (v ++ s)) :
     recount (c.through + c.right)
-      ((exact V k v c).map fun x => (x.1, { x.2 with inside := up x.1 })) =
+      ((exact V k v c).map fun x => (x.1, { x.2 with inside := up x.1, drops := dr x.1 })) =
       (exact V k v c, c.through + c.left) := by
   induction k generalizing v c with
   | zero =>
@@ -605,11 +605,14 @@ theorem recount_refines (V : Count) (k : Nat) (v : Bits) (c : Ctx) (hc : c.Ok v)
 
 /-! ### The whole clean-up -/
 
-/-- `void::clean_up` on the marks of all quotients in ascending order. -/
-def cleanUp (ms : List (Bits × Marks)) : List (Bits × Marks) × Nat :=
+/-- `void::clean_up` on the marks of all quotients in ascending order. Lowering the
+ends in place may raise the inside count of a quotient, here by `raise`; see
+`lower_ends_refines`. The outcome does not depend on it. -/
+def cleanUp (ms : List (Bits × Marks)) (raise : Bits → Nat := fun _ => 0) :
+    List (Bits × Marks) × Nat :=
   let s := ms.foldr Scan.step {}
   let lowered := ms.map fun (i, m) =>
-    (i, { m with ends := m.ends - endCount i s.consumed, drops := 0 })
+    (i, { m with ends := m.ends - endCount i s.consumed, inside := m.inside + raise i })
   ((recount 0 lowered).1, s.unmatched)
 
 theorem settled_le (V D : Count) (q : Nat) (v : Bits) : settled V D q v ≤ V v := by
@@ -656,8 +659,9 @@ theorem stored_root (V D : Count) (q : Nat) :
 
 /-- If every delete found its void, cleaning up yields the exact marks of the
 voids that remain, and nothing is unmatched. -/
-theorem cleanup_exact (V D : Count) (q : Nat) (h : pending V D q [] = 0) :
-    cleanUp ((leaves q []).map fun i => (i, (markAt V i).defer (D i))) =
+theorem cleanup_exact (V D : Count) (q : Nat) (h : pending V D q [] = 0)
+    (raise : Bits → Nat := fun _ => 0) :
+    cleanUp ((leaves q []).map fun i => (i, (markAt V i).defer (D i))) raise =
       ((leaves q []).map fun i => (i, markAt (settled V D q) i), 0) := by
   have hb : Bounded V D q [] {} := by
     intro s hs
@@ -670,7 +674,8 @@ theorem cleanup_exact (V D : Count) (q : Nat) (h : pending V D q [] = 0) :
   simp only [cleanUp, scan, times, h, add, log, List.append_nil, Nat.add_zero]
   congr 1
   have rc := recount_refines (settled V D q) q [] {} (by simp [Ctx.Ok, odd])
-    (fun i => ((markAt V i).defer (D i)).inside) (by
+    (fun i => ((markAt V i).defer (D i)).inside + raise i)
+    (fun i => ((markAt V i).defer (D i)).drops) (by
       intro s hs
       have p := settled_path V D q [] s (by simp [hs])
       have t := Ctx.total_down V {} [] s
@@ -692,9 +697,11 @@ theorem cleanup_exact (V D : Count) (q : Nat) (h : pending V D q [] = 0) :
         exact this s [] {} {} (by simp) (by simp) (by simp)
       omega)
   have e : (stored V D q [] {}).map (fun (i, m) =>
-      (i, { m with ends := m.ends - endCount i (consumedIn V D q []), drops := 0 })) =
+      (i, { m with ends := m.ends - endCount i (consumedIn V D q []),
+                   inside := m.inside + raise i })) =
       (exact (settled V D q) q [] {}).map fun x =>
-        (x.1, { x.2 with inside := ((markAt V x.1).defer (D x.1)).inside }) := by
+        (x.1, { x.2 with inside := ((markAt V x.1).defer (D x.1)).inside + raise x.1,
+                         drops := ((markAt V x.1).defer (D x.1)).drops }) := by
     unfold exact
     rw [stored_root, stored_root, List.map_map, List.map_map]
     apply List.map_congr_left
@@ -707,7 +714,7 @@ theorem cleanup_exact (V D : Count) (q : Nat) (h : pending V D q [] = 0) :
     have vi : settled V D q i = V i := by simp [settled, hs]
     simp only [Function.comp_apply, markAt, marksOf, Marks.defer, vi, Prod.mk.injEq, true_and,
       Marks.mk.injEq]
-    omega
+    exact ⟨by omega, trivial⟩
   rw [e]
   refine (congrArg Prod.fst rc).trans ?_
   simp only [exact, stored_root]

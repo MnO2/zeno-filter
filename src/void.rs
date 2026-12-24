@@ -9,15 +9,19 @@
 //! an insert needs room and the table cannot grow, [`clean_up`] settles all
 //! outstanding deletes in two linear passes:
 //!
-//! 1. Right to left, matching parentheses on a stack. A quotient tells how many
-//!    deletes happened there: its drop marks plus however far its inside count
-//!    falls short of the open intervals. Closing an interval consumes one
-//!    outstanding delete from within it, innermost first, or keeps the interval.
-//!    Removing a consumed pair of parentheses leaves all others matched.
-//! 2. Left to right, rewriting every inside count from the surviving ends.
+//! 1. [`match_deletes`], right to left, matching parentheses on a stack. A quotient
+//!    tells how many deletes happened there: its drop marks plus however far its
+//!    inside count falls short of the open intervals. Closing an interval consumes
+//!    one outstanding delete from within it, innermost first, or keeps the
+//!    interval. Removing a consumed pair of parentheses leaves all others matched.
+//!    Only end counts change, and where they are stored, so nothing moves and the
+//!    stack can remember where the right ends are.
+//! 2. [`recount_inside`], left to right, rewriting every inside count from the
+//!    surviving ends and moving the runs down over the slots that are no longer
+//!    needed. This is how a growth step ends, too.
 //!
 //! Open intervals are nested and have distinct lengths, so the stack never holds
-//! more than [`STACK`] entries. Neither pass ever raises a count, and shorter
+//! more than [`STACK`] entries. In the end no count is higher than before, and lower
 //! counts never need more slots, so cleaning up cannot run out of room. It fails
 //! only on damaged runs, and looks for them before it writes.
 //!
@@ -26,11 +30,12 @@
 //! it lowers, so all such deletes together visit no run more often than voids
 //! covered it.
 
-use crate::codec::{mask, Marks};
+use crate::codec::{lower_ends, mask, Marks, MAX_MARK_SLOTS};
 use crate::error::Error;
 use crate::geometry::Geometry;
+use crate::growth::spread;
 use crate::runs::Entries;
-use crate::table::{Place, Run, Table};
+use crate::table::{Place, Run, RunsDown, Table};
 
 /// Nesting bound: one open interval length per quotient bit, plus one.
 const STACK: usize = 42;
@@ -75,62 +80,40 @@ pub(crate) struct Settled {
     pub unmatched: u64,
 }
 
-/// Open intervals sharing the right end `right`.
+/// Open intervals with the same right end.
 #[derive(Clone, Copy, Default)]
 struct Open {
-    right: u64,
+    /// First and last slot of the marker section there.
+    section: (usize, usize),
     /// Intervals not closed yet.
     count: u64,
     /// Deletes inside them not matched yet.
     pending: u64,
 }
 
-struct Editor<'a> {
-    table: &'a mut Table,
-    geo: &'a Geometry,
-    settled: Settled,
-}
-
-impl Editor<'_> {
-    fn run(&self, slot: usize) -> Run {
-        let Place { start, end } = self.table.find(slot);
-        debug_assert!(end.is_some(), "no run at {slot}");
-        Run {
-            slot,
-            start,
-            end: end.unwrap_or(start),
-        }
+/// Lowers marks of the run at `slot`, which exists, and closes the gap. A run that
+/// does not decode is left as it is, so its digests keep answering "maybe". Returns
+/// the change in marker slots.
+fn lower(table: &mut Table, slot: usize, f: impl FnOnce(&mut Marks)) -> i64 {
+    let Place { start, end } = table.find(slot);
+    debug_assert!(end.is_some(), "no run at {slot}");
+    let run = Run {
+        slot,
+        start,
+        end: end.unwrap_or(start),
+    };
+    let Some((at, old)) = read_marks(table, run) else {
+        return 0;
+    };
+    let mut new = old;
+    f(&mut new);
+    if new == old {
+        return 0;
     }
-
-    /// Marks of a run that is known to decode.
-    fn marks(&self, slot: usize) -> Marks {
-        let read = read_marks(self.table, self.run(slot));
-        debug_assert!(read.is_some(), "malformed run at {slot}");
-        read.map_or_else(Marks::default, |(_, marks)| marks)
-    }
-
-    /// Lowers marks in place. A run that does not decode is left as it is, so its
-    /// digests keep answering "maybe".
-    fn lower(&mut self, slot: usize, f: impl FnOnce(&mut Marks)) {
-        let run = self.run(slot);
-        let Some((at, old)) = read_marks(self.table, run) else {
-            return;
-        };
-        let mut new = old;
-        f(&mut new);
-        if new != old {
-            // Never longer than before, so no allocation is involved.
-            match write_marks(self.table, run, at, new) {
-                Ok(d) => self.settled.marker_slots += d,
-                Err(_) => debug_assert!(false, "lowering marks needed room"),
-            }
-        }
-    }
-
-    fn lower_ends(&mut self, quotient: u64, by: u64) {
-        let slot = self.geo.slot_of(quotient) as usize;
-        self.lower(slot, |m| m.ends = m.ends.saturating_sub(by));
-    }
+    // Never longer than before, so no allocation is involved.
+    let change = write_marks(table, run, at, new);
+    debug_assert!(change.is_ok(), "lowering marks needed room");
+    change.unwrap_or(0)
 }
 
 /// Deletes the shortest void of more than one quotient that covers `quotient`
@@ -177,18 +160,18 @@ pub(crate) fn remove_shortest(
     }
     let first = quotient >> d << d;
     let last = first | mask(d);
-    let mut ed = Editor {
-        table,
-        geo,
-        settled: Settled::default(),
-    };
-    ed.lower_ends(first, 1);
-    for i in first + 1..last {
-        let slot = geo.slot_of(i) as usize;
-        ed.lower(slot, |m| m.inside = m.inside.saturating_sub(1));
+    let mut change = 0;
+    for i in first..=last {
+        change += lower(table, geo.slot_of(i) as usize, |m| {
+            let count = if i == first || i == last {
+                &mut m.ends
+            } else {
+                &mut m.inside
+            };
+            *count = count.saturating_sub(1);
+        });
     }
-    ed.lower_ends(last, 1);
-    Ok(ed.settled.marker_slots)
+    Ok(change)
 }
 
 /// Settles every deferred delete. Afterwards all marks are exact.
@@ -204,30 +187,46 @@ pub(crate) fn clean_up(table: &mut Table, geo: &Geometry) -> Result<Settled, Err
             return Err(Error::Corrupted);
         }
     }
-    let mut ed = Editor {
-        table,
-        geo,
-        settled: Settled::default(),
-    };
-    match_deletes(&mut ed);
-    recount_inside(&mut ed);
-    Ok(ed.settled)
+    let unmatched = match_deletes(table, geo);
+    let used = table.used;
+    recount_inside(table, geo);
+    Ok(Settled {
+        marker_slots: table.used as i64 - used as i64,
+        unmatched,
+    })
 }
 
-/// Pass 1: right to left, removes consumed ends in pairs.
-fn match_deletes(ed: &mut Editor<'_>) {
+/// Takes `by` off the end count in the marker section `at..=end`, in place.
+fn cut_ends(table: &mut Table, (at, end): (usize, usize), by: u64) {
+    let w = table.w();
+    let mut slots = [0; MAX_MARK_SLOTS];
+    let section = &mut slots[..=end - at];
+    table.dir.read(at, w, section);
+    let marks = Marks::decode(|k| u64::from(section[k]), 0, end - at, w);
+    debug_assert!(marks.is_some_and(|m| m.ends >= by), "ends cut twice");
+    if let Some(ends) = marks.and_then(|m| m.ends.checked_sub(by)) {
+        lower_ends(section, ends, w);
+        table.dir.write(at, section);
+    }
+}
+
+/// Pass 1: right to left, takes consumed voids off both their ends. Every run keeps
+/// its slots, and inside counts may be too high afterwards. Returns the number of
+/// deletes that found no void.
+fn match_deletes(table: &mut Table, geo: &Geometry) -> u64 {
     let mut stack = [Open::default(); STACK];
     let mut depth = 0;
     let mut open = 0u64; // sum of `count` over the stack
-    let mut previous = ed.geo.quotients();
-    let mut below = ed.table.dir.slots();
-    while let Some(slot) = ed.table.occupied_before(below) {
-        below = slot;
-        let Some(i) = ed.geo.quotient_at(slot as u64) else {
-            debug_assert!(false, "run at a gap");
+    let mut unmatched = 0;
+    let mut previous = geo.quotients();
+    let mut runs = RunsDown::new(table);
+    while let Some(run) = runs.next(table) {
+        let i = geo.quotient_at(run.slot as u64);
+        let (Some(i), Some((at, marks))) = (i, read_marks(table, run)) else {
+            debug_assert!(false, "every run has been checked");
             continue;
         };
-        let marks = ed.marks(slot);
+        let section = (at, run.end);
         // Quotients without a run cannot have lost ends, so each of them saw
         // one delete per open interval.
         let gap = previous - i - 1;
@@ -241,7 +240,7 @@ fn match_deletes(ed: &mut Editor<'_>) {
         let deletes = marks.drops + through.saturating_sub(marks.inside);
         if i & 1 == 1 && marks.ends > 0 && depth < STACK {
             stack[depth] = Open {
-                right: i,
+                section,
                 count: marks.ends,
                 pending: 0,
             };
@@ -249,14 +248,11 @@ fn match_deletes(ed: &mut Editor<'_>) {
             open += marks.ends;
         }
         if deletes > 0 {
-            if marks.drops > 0 {
-                ed.lower(slot, |m| m.drops = 0);
-            }
             if depth > 0 {
                 let top = &mut stack[depth - 1].pending;
                 *top = top.saturating_add(deletes);
             } else {
-                ed.settled.unmatched += deletes;
+                unmatched += deletes;
             }
         }
         let mut left = closing;
@@ -272,7 +268,7 @@ fn match_deletes(ed: &mut Editor<'_>) {
             let done = *top;
             if hit > 0 {
                 consumed += hit;
-                ed.lower_ends(done.right, hit);
+                cut_ends(table, done.section, hit);
             }
             if done.count == 0 {
                 depth -= 1;
@@ -280,40 +276,42 @@ fn match_deletes(ed: &mut Editor<'_>) {
                     let outer = &mut stack[depth - 1].pending;
                     *outer = outer.saturating_add(done.pending);
                 } else {
-                    ed.settled.unmatched += done.pending;
+                    unmatched += done.pending;
                 }
             }
         }
         if consumed > 0 {
-            ed.lower_ends(i, consumed);
+            cut_ends(table, section, consumed);
         }
     }
     debug_assert!(depth == 0 && open == 0, "unbalanced void ends");
+    unmatched
 }
 
-/// Pass 2: left to right, sets every inside count to the open intervals.
-fn recount_inside(ed: &mut Editor<'_>) {
-    let mut open = 0u64;
-    for u in 0..ed.table.dir.units() {
-        let mut occupied = ed.table.dir.occupied(u);
-        while occupied != 0 {
-            let slot = u * crate::storage::UNIT + occupied.trailing_zeros() as usize;
-            occupied &= occupied - 1;
-            let marks = ed.marks(slot);
-            if marks.is_empty() {
-                continue;
-            }
-            let odd = ed.geo.quotient_at(slot as u64).is_some_and(|i| i & 1 == 1);
-            if odd {
-                open = open.saturating_sub(marks.ends);
-            }
-            if marks.inside != open {
-                debug_assert!(open < marks.inside, "an inside count would grow");
-                ed.lower(slot, |m| m.inside = m.inside.min(open));
-            }
-            if !odd {
-                open += marks.ends;
-            }
+/// Pass 2: left to right, sets every inside count to the open intervals, forgets the
+/// drops and closes all gaps.
+fn recount_inside(table: &mut Table, geo: &Geometry) {
+    let w = table.w();
+    let (mut open, mut freed) = (0u64, 0);
+    spread(table, 0, |table, run| {
+        let (at, mut marks) = read_marks(table, run)?;
+        if at > run.end {
+            // No section. One that has come down to no marks still takes slots.
+            return None;
         }
-    }
+        let odd = geo.quotient_at(run.slot as u64).is_some_and(|i| i & 1 == 1);
+        if odd {
+            open = open.saturating_sub(marks.ends);
+        }
+        debug_assert!(open <= marks.inside, "an inside count would grow");
+        marks.inside = marks.inside.min(open);
+        marks.drops = 0;
+        if !odd {
+            open += marks.ends;
+        }
+        let new = marks.encode(w);
+        freed += (run.end + 1 - at - new.as_slice().len()) as u64;
+        Some((at, new))
+    });
+    table.used -= freed;
 }

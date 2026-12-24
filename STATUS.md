@@ -206,10 +206,31 @@
 - **修正**　每條執行緒各自計數。`other_threads_do_not_count` 釘住這一點，換回舊的計數方式會失敗。引擎與斷言的界線都沒有改動。
 - **驗證**　機器忙碌時，修正前 3,000 次失敗 6 次，修正後 4,000 次全部通過。`./scripts/check.sh candidate` 與 MSRV 1.85 通過。基準程式共用這個計數器，5 組設定輸出的記憶體欄位與修正前相同。突變測試沒有重跑。
 
+## 清理的時間改為與表格大小成正比　2026-12-24
+
+**問題**　清理延遲的刪除時，每縮短一個標記區就把後面整段叢集往左搬一格，叢集越長搬越多次。4 位元槽的表格每大 4 倍，清理時間變成 5～9 倍，與文件說的「成正比」不符。答案一直是對的。
+
+**修正**　第一趟只在原地改小端點計數，第二趟重算 `inside` 並一次壓緊，與擴張共用 `growth::spread`。不需要額外記憶體，不會中途失敗，公開介面、答案與每個槽的內容都不變。取捨與量測見 `docs/decisions.md` D16；D13 的比較表以新引擎重量。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。向量未變 | `./scripts/check.sh candidate` |
+| 新測試 | `settling_matches_the_definition` 以列出全部 void 的獨立算法逐槽比對 1,876 次清理，其中 40 次有找不到 void 的非法刪除，並確認清理沒有搬動叢集。另有 `ends_are_lowered_in_place`、`spreading_closes_gaps` | `cargo test --lib` |
+| 新舊對照 | 開發時以原型和舊版清理比對約 4,900 次隨機清理，逐槽相同。舊版沒有留在專案裡 | – |
+| 證明 | 新增 `lower_ends_refines`、`lower_marks_fit`、`compact_refines`，`cleanup_exact` 放寬。只涵蓋模型，落差見 `lean/REFINEMENT.md` 第 11 點 | `python3 scripts/audit.py` |
+| 突變 | 新增 9 個，41 個全部被抓到。`keep-spent-section`、`settle-by-shifting` 只有新測試抓得到 | `python3 scripts/mutants.py` |
+| 長歷史 | 1,000 × 10,000 次操作，種子 70250001，通過 | `ZENO_SOAK_CASES=1000 ZENO_SOAK_SEED=70250001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 60 秒，`legal` 272,291 次、`hostile` 516,818 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| 速度 | 四分之三的 void 待清理時，w=4、2^20 槽由 238 降到 39 ms，2^22 槽由 2,207 降到 164 ms。一般擴張的指令數多 0%～0.4%。幾乎全空的表格，那一次倍增慢 2%～9% | 一次性腳本，未收進專案 |
+
+- `docs/benchmarks.md` 的數字沒有重跑。
+- 首次在 GitHub 上執行的 `fuzz` 工作（`a6479a9`）失敗在 clippy 那一步。GitHub 用 Rust 1.101，本機的 1.97 沒有問題，改用 1.100.1 就重現：新規則 `chunks_exact_to_as_chunks` 擋下兩個目標，而 `fuzz/Cargo.toml` 沒有宣告最低版本，所以規則會套用。已改用 `as_chunks`，在 1.97、1.100.1 與 nightly 1.99 都通過。看不到 GitHub 的完整紀錄，1.101 上也還沒跑過，原因相同是推定。
+
 ## 尚未驗證
 
-- **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。長歷史與 fuzz 也還沒在 Linux 上跑過。
-- **GitHub Actions 的 macOS 工作與 `nightly.yml`**　前者還在排隊，後者尚未執行。
+- **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。
+- **GitHub Actions 的 macOS 工作**　到 `a6479a9` 為止每次都等不到執行機，約 15 分鐘後被取消，因此 `ci` 整體顯示失敗。`nightly.yml` 已於 2026-12-24 在 Linux 上首次執行並通過（`50b9bf0`：長歷史 1,000 × 10,000 次操作，兩個 fuzz 目標各 30 分鐘）。
 - **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
 - **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。
 - **硬體快取失誤計數**　macOS 需要額外權限，E4 只量時間與大小。

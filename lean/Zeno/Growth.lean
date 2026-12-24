@@ -258,6 +258,82 @@ theorem migrate_once {M : Mem} {rs : List RunAt} (h : Holds M rs)
     (by rw [← size, g.2.2]; exact flat 0 rs) (by omega)
   exact sp.2
 
+/-! ### Closing gaps
+
+`void::clean_up` shortens runs where they are. It shares `spread` with a growth step,
+but its source is not packed. -/
+
+/-- Rewrites every run and moves it down to its final position, lowest first. A run
+that is left empty disappears. -/
+def compact (f : Rewrite) (next : Nat) (M : Mem) : List PlacedRun → Mem
+  | [] => M
+  | (s, a, c) :: rs =>
+    let new := f s (readAt M a c.length)
+    if new = [] then compact f next M rs
+    else compact f (max s next + new.length) (writeAt M (max s next) new) rs
+
+/-- The runs after `compact`. -/
+def rewritten (f : Rewrite) (rs : List RunAt) : List RunAt :=
+  rs.filterMap fun r => if f r.1 r.2 = [] then none else some (r.1, f r.1 r.2)
+
+theorem starts_ge (next : Nat) (rs : List RunAt) : ∀ r ∈ starts next rs, next ≤ r.2.1 := by
+  induction rs generalizing next with
+  | nil => simp [starts]
+  | cons r rs ih =>
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · simp only; omega
+    · have := ih _ x hx; omega
+
+/-- `next` is where the new layout has got to, `old` is where the old one had. -/
+theorem compact_from (f : Rewrite) (next old : Nat) (M : Mem) (rs : List RunAt)
+    (behind : next ≤ old) (src : ∀ r ∈ starts old rs, readAt M r.2.1 r.2.2.length = r.2.2)
+    (small : ∀ r ∈ rs, (f r.1 r.2).length ≤ r.2.length) :
+    (∀ p, p < next → compact f next M (starts old rs) p = M p) ∧
+      ∀ p x, cell next (rewritten f rs) p = some x → compact f next M (starts old rs) p = x := by
+  induction rs generalizing next old M with
+  | nil => simp [starts, compact, rewritten, cell]
+  | cons r rs ih =>
+    obtain ⟨s, c⟩ := r
+    have here := src (s, max s old, c) (by simp [starts])
+    have fits := small (s, c) (by simp)
+    simp only at here fits
+    have small' : ∀ r ∈ rs, (f r.1 r.2).length ≤ r.2.length := fun r hr => small r (by simp [hr])
+    have src' : ∀ r ∈ starts (max s old + c.length) rs, readAt M r.2.1 r.2.2.length = r.2.2 :=
+      fun r hr => src r (by simp [starts, hr])
+    simp only [starts, compact, here]
+    by_cases hn : f s c = []
+    · rw [ite_eq_left hn]
+      have e : rewritten f ((s, c) :: rs) = rewritten f rs := by simp [rewritten, hn]
+      rw [e]
+      exact ih next _ M (by omega) src' small'
+    · rw [ite_eq_right hn]
+      have e : rewritten f ((s, c) :: rs) = (s, f s c) :: rewritten f rs := by
+        simp [rewritten, hn]
+      -- The new run ends no later than the old one, so all later runs are still there.
+      have ih := ih (max s next + (f s c).length) (max s old + c.length)
+        (writeAt M (max s next) (f s c)) (by omega)
+        (fun r hr => by
+          have := starts_ge _ _ r hr
+          rw [readAt_congr fun p h1 _ => writeAt_other (by omega)]
+          exact src' r hr) small'
+      refine ⟨fun p hp => ?_, fun p x hx => ?_⟩
+      · rw [ih.1 p (by omega)]; exact writeAt_other (by omega)
+      · rw [e] at hx
+        simp only [cell] at hx
+        split at hx
+        · rename_i h
+          rw [ih.1 p (by omega)]
+          simp [writeAt, h, List.getD, hx]
+        · exact ih.2 p x hx
+
+/-- Rewriting runs that do not get longer and closing the gaps in one pass overwrites
+no run before it is read, and yields the table of the rewritten runs. -/
+theorem compact_refines {M : Mem} {rs : List RunAt} (h : Holds M rs) (f : Rewrite)
+    (small : ∀ r ∈ rs, (f r.1 r.2).length ≤ r.2.length) :
+    Holds (compact f 0 M (starts 0 rs)) (rewritten f rs) :=
+  (compact_from f 0 0 M rs (Nat.le_refl 0) (starts_facts M 0 rs h).2 small).2
+
 /-! ### Failure before the commit
 
 Preparing a step appends empty blocks and re-lays out existing blocks one by one.
