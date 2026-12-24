@@ -174,9 +174,9 @@ struct Step {
     wall: u64,
     cpu: u64,
     before: baselines::Info,
-    heap_before: usize,
-    heap_after: usize,
-    heap_peak: usize,
+    heap_before: isize,
+    heap_after: isize,
+    heap_peak: isize,
 }
 
 /// Total time of a workload with its growth steps, then queries and removes.
