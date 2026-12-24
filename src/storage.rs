@@ -19,6 +19,9 @@ const ENDS: usize = OCCUPIED + 8;
 /// Bytes of a unit ahead of its slots.
 pub(crate) const HEADER: usize = ENDS + 8;
 
+/// Slots copied through the stack at a time.
+pub(crate) const CHUNK: usize = 32;
+
 /// Offset meaning "this much or more, recompute". Unit tests lower it, so that
 /// small tables get there as well; `tests/properties.rs` reaches the real one.
 pub(crate) const SATURATED: u16 = if cfg!(test) { 255 } else { u16::MAX };
@@ -353,6 +356,7 @@ impl Directory {
     }
 
     /// Reads consecutive slots from `at` on, keeping the low `w` bits.
+    #[inline]
     pub fn read(&self, at: usize, w: u32, out: &mut [u32]) {
         let mut r = Reader::new(self, w);
         for (k, v) in out.iter_mut().enumerate() {
@@ -361,6 +365,7 @@ impl Directory {
     }
 
     /// Writes consecutive slots from `at` on.
+    #[inline]
     pub fn write(&mut self, mut at: usize, mut slots: &[u32]) {
         while !slots.is_empty() {
             let lane = at % UNIT;
@@ -374,8 +379,36 @@ impl Directory {
         }
     }
 
+    /// Copies `len` slots to an equal or higher position.
+    pub fn move_up(&mut self, buf: &mut [u32; CHUNK], from: usize, to: usize, mut len: usize) {
+        debug_assert!(from <= to);
+        if from == to {
+            return;
+        }
+        while len > 0 {
+            let n = len.min(CHUNK);
+            len -= n;
+            self.read(from + len, 32, &mut buf[..n]);
+            self.write(to + len, &buf[..n]);
+        }
+    }
+
+    /// Copies `len` slots to an equal or lower position.
+    pub fn move_down(&mut self, buf: &mut [u32; CHUNK], from: usize, to: usize, len: usize) {
+        debug_assert!(from >= to);
+        if from == to {
+            return;
+        }
+        for done in (0..len).step_by(CHUNK) {
+            let n = (len - done).min(CHUNK);
+            self.read(from + done, 32, &mut buf[..n]);
+            self.write(to + done, &buf[..n]);
+        }
+    }
+
     /// Moves lanes `lo..hi` of unit `u` up by one, over lane `hi`, and stores
     /// `carry` in lane `lo`.
+    #[inline]
     pub fn shift_up(&mut self, u: usize, lo: usize, hi: usize, carry: u64) {
         let (b, width) = self.unit_mut(u);
         let (from, to) = (lo * width, (hi + 1) * width);
@@ -395,6 +428,7 @@ impl Directory {
 
     /// Moves lanes `lo+1..=hi` of unit `u` down by one, over lane `lo`, and stores
     /// `carry` in lane `hi`.
+    #[inline]
     pub fn shift_down(&mut self, u: usize, lo: usize, hi: usize, carry: u64) {
         let (b, width) = self.unit_mut(u);
         let (from, to) = (lo * width, (hi + 1) * width);

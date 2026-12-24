@@ -250,10 +250,30 @@
 
 **CI**　前一個 commit `bb73fc5` 的 `ci` 全部通過（[執行紀錄](https://github.com/MnO2/zeno-filter/actions/runs/51644058803)），包括首次等到執行機的 macOS 15 工作，以及 Linux 上的 41 個突變。`nightly` 於同日在 `50b9bf0` 首次執行並通過（長歷史 1,000 × 10,000 次操作，兩個 fuzz 目標各 30 分鐘）。
 
+## 擴張與清理共用的程式移到 table 層　2026-12-24
+
+重構，行為不變：公開介面、答案、每個槽的內容與錯誤都和之前相同。
+
+- `growth::spread` 改為 `Table::spread`，連同 `BitsOut` 移到 `src/table.rs`；搬移槽的 `move_up`、`move_down` 移到 `src/storage.rs`。`void.rs` 不再依賴 `growth.rs`。
+- 由上往下走訪 run 原本有兩套：`RunsDown`，以及 `growth.rs` 的 `EndsDown` 加上 `gather` 的內層迴圈。現在只剩 `RunsDown`，`next` 只讀，`take_next` 讀過就把位元清掉。
+- `Directory` 的 `read`、`write`、`shift_up`、`shift_down` 標上 `#[inline]`。它們原本能內嵌進呼叫者，只是碰巧分在同一個編譯單元；搬移後不再如此，連沒改過的插入路徑都多了 3% 指令。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。定理與向量未變，只改了一段註解 | `./scripts/check.sh candidate` |
+| 突變 | 4 個改指向新位置，新增 `leave-old-bits`，45 個全部被抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 5,000 × 10,000 次操作，種子 93410001，通過 | `ZENO_SOAK_CASES=5000 ZENO_SOAK_SEED=93410001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 60 秒，`legal` 159,140 次、`hostile` 382,806 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| 速度 | 8 組設定（插入、刪除、擴張）的指令數少 1.0%～2.6%，CPU 時間看不出差別，使用槽數與抽查的答案相同 | 一次性腳本，未收進專案 |
+
+**前一節的 CI**　`8b9dd36` 的 `ci` 全部通過，包括 macOS 15，以及 Linux 上的 44 個突變（[執行紀錄](https://github.com/MnO2/zeno-filter/actions/runs/51656180739)）。
+
 ## 尚未驗證
 
 - **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。
-- **上一節的改動在 GitHub 上的結果**　還沒推送。3 個新突變沒有在 Linux 上跑過，`nightly.yml` 的語料快取與加量後的長歷史也沒有在 GitHub 上執行過。
+- **上一節的重構在 GitHub 上的結果**　還沒推送，新突變 `leave-old-bits` 沒有在 Linux 上跑過。
+- **改過的 `nightly.yml`**　語料快取與 50,000 組長歷史還沒在 GitHub 上執行過。快取要到第二晚才看得出有沒有接續。
 - **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
 - **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。
 - **硬體快取失誤計數**　macOS 需要額外權限，E4 只量時間與大小。

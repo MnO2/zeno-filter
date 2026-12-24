@@ -2,10 +2,10 @@ import Zeno.Geometry
 import Zeno.Rsqf
 /-! P6: one growth step in memory, and the slots that represent a state.
 
-`gather` and `spread` work on a flat memory of slots, exactly as in `growth.rs`:
-first every run is rewritten and packed against the top of the planned area,
-highest first; then the packed runs are dropped at their final positions, lowest
-first. -/
+`gather` and `spread` work on a flat memory of slots, exactly as `growth::gather`
+and `Table::spread` do: first every run is rewritten and packed against the top of
+the planned area, highest first; then the packed runs are dropped at their final
+positions, lowest first. -/
 namespace Zeno
 
 abbrev Mem := Nat → Nat

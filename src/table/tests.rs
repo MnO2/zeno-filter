@@ -1,6 +1,4 @@
 use super::*;
-use crate::codec::SlotBuf;
-use crate::growth::spread;
 use crate::rng::Rng;
 use std::collections::BTreeMap;
 
@@ -152,7 +150,7 @@ fn spreading_closes_gaps() {
             n.splice(&mut t, s, at, 0, &new);
         }
         let (every, mut freed) = (1 + rng.below(4), 0);
-        spread(&mut t, 0, |_, run| {
+        t.spread(0, |_, run| {
             if rng.below(every) > 0 {
                 return None;
             }

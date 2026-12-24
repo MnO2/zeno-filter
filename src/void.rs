@@ -33,7 +33,6 @@
 use crate::codec::{lower_ends, mask, Marks, MAX_MARK_SLOTS};
 use crate::error::Error;
 use crate::geometry::Geometry;
-use crate::growth::spread;
 use crate::runs::Entries;
 use crate::table::{Place, Run, RunsDown, Table};
 
@@ -293,7 +292,7 @@ fn match_deletes(table: &mut Table, geo: &Geometry) -> u64 {
 fn recount_inside(table: &mut Table, geo: &Geometry) {
     let w = table.w();
     let (mut open, mut freed) = (0u64, 0);
-    spread(table, 0, |table, run| {
+    table.spread(0, |table, run| {
         let (at, mut marks) = read_marks(table, run)?;
         if at > run.end {
             // No section. One that has come down to no marks still takes slots.

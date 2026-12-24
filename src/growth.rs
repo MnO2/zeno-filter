@@ -17,7 +17,7 @@
 //!      area. New canonical slots are never left of old ones and are written in
 //!      the same descending order, so the occupied bits still to be read stay
 //!      intact as well.
-//!    * [`spread`] walks the packed runs upwards and drops each at its final
+//!    * [`Table::spread`] walks the packed runs upwards and drops each at its final
 //!      position, rebuilding the unit offsets on the way.
 //!
 //! With `S(i)` the new slots of quotients `>= i`, `T` the top of the packed area and
@@ -28,14 +28,13 @@
 //! spreading, no run is written past the position it is read from.
 
 use crate::codec::{
-    decode_entry, encode_entry, entry_len, mid_code, sacrifice, Marks, SlotBuf, Split,
-    MAX_MARK_SLOTS,
+    decode_entry, encode_entry, entry_len, mid_code, sacrifice, Marks, Split, MAX_MARK_SLOTS,
 };
 use crate::error::Error;
 use crate::geometry::Geometry;
 use crate::runs::Entries;
-use crate::storage::{stride, Directory, UNIT};
-use crate::table::{Run, Table};
+use crate::storage::{stride, Directory, CHUNK, UNIT};
+use crate::table::{BitsOut, Run, RunsDown, Table};
 
 /// Slots allocated past the canonical ones for displaced runs. Only a starting
 /// point: the table appends more when a cluster needs them.
@@ -75,11 +74,8 @@ pub(crate) struct Plan {
 /// length.
 const SEGMENTS: usize = 64;
 
-/// Slots moved through the stack at a time. Runs up to this length, which is
-/// nearly all of them, are rewritten there as well.
-const CHUNK: usize = 32;
-
-/// Fixed-size working memory of a step.
+/// Fixed-size working memory of a step. Runs of up to [`CHUNK`] slots, which is
+/// nearly all of them, are rewritten there.
 struct Buffers {
     run: [u32; CHUNK],
     /// Rewritten entries and markers of both children.
@@ -209,68 +205,9 @@ pub(crate) fn commit(table: &mut Table, old: &Geometry, new: &Geometry, plan: &P
     let bottom = gather(table, old, new, top);
     debug_assert_eq!(top - bottom, plan.used);
     table.width = new.w;
-    let end = spread(table, bottom, |_, _| None);
+    let end = table.spread(bottom, |_, _| None);
     debug_assert!(end <= top);
     table.used = plan.used as u64;
-}
-
-/// Collects bits written in monotone order into whole words. Each word written
-/// must be zero in storage beforehand.
-struct BitsOut {
-    unit: usize,
-    bits: u64,
-    store: fn(&mut Directory, usize, u64),
-}
-
-impl BitsOut {
-    fn new(store: fn(&mut Directory, usize, u64)) -> Self {
-        Self {
-            unit: 0,
-            bits: 0,
-            store,
-        }
-    }
-
-    #[inline]
-    fn set(&mut self, dir: &mut Directory, p: usize) {
-        if p / UNIT != self.unit {
-            self.flush(dir);
-            self.unit = p / UNIT;
-        }
-        self.bits |= 1 << (p % UNIT);
-    }
-
-    fn flush(&mut self, dir: &mut Directory) {
-        if self.bits != 0 {
-            (self.store)(dir, self.unit, self.bits);
-            self.bits = 0;
-        }
-    }
-}
-
-/// Takes run ends out of storage, highest first, one word at a time.
-struct EndsDown {
-    unit: usize,
-    bits: u64,
-}
-
-impl EndsDown {
-    #[inline]
-    fn next(&mut self, dir: &mut Directory) -> Option<usize> {
-        while self.bits == 0 {
-            if self.unit == 0 {
-                return None;
-            }
-            self.unit -= 1;
-            self.bits = dir.ends(self.unit);
-            if self.bits != 0 {
-                dir.set_ends(self.unit, 0);
-            }
-        }
-        let lane = 63 - self.bits.leading_zeros() as usize;
-        self.bits ^= 1 << lane;
-        Some(self.unit * UNIT + lane)
-    }
 }
 
 /// Bitmaps of the packed area under construction.
@@ -292,9 +229,9 @@ impl Packed {
 /// Packs the rewritten runs against `top`, highest quotient first. Returns the
 /// first slot of the packed area.
 ///
-/// Words of both bitmaps are taken out of storage when the walk first reaches
-/// them. At that moment they hold old bits only: rewritten runs have canonical
-/// slots no lower than their old ones and lie after every run still unread.
+/// The walk takes each word of both bitmaps out of storage when it first reaches it.
+/// At that moment the word holds old bits only: rewritten runs have canonical slots
+/// no lower than their old ones and lie after every run still unread.
 fn gather(table: &mut Table, old: &Geometry, new: &Geometry, top: usize) -> usize {
     let doubling = new.q != old.q;
     let mut buf = Buffers {
@@ -305,50 +242,30 @@ fn gather(table: &mut Table, old: &Geometry, new: &Geometry, top: usize) -> usiz
         occupied: BitsOut::new(Directory::set_occupied),
         ends: BitsOut::new(Directory::set_ends),
     };
-    let mut ends = EndsDown {
-        unit: table.dir.units(),
-        bits: 0,
-    };
+    let mut runs = RunsDown::new(table);
     let mut write = top;
-    let mut end = ends.next(&mut table.dir);
-    for u in (0..table.dir.units()).rev() {
-        let mut occupied = table.dir.occupied(u);
-        if occupied == 0 {
+    while let Some(run) = runs.take_next(table) {
+        let Some(i) = old.quotient_at(run.slot as u64) else {
+            debug_assert!(false, "every run has been checked");
+            break;
+        };
+        let len = run.end + 1 - run.start;
+        if !doubling {
+            write -= len;
+            table.dir.move_up(&mut buf.run, run.start, write, len);
+            packed.close_run(&mut table.dir, new.slot_of(i) as usize, write + len);
             continue;
         }
-        table.dir.set_occupied(u, 0);
-        while occupied != 0 {
-            let lane = 63 - occupied.leading_zeros() as usize;
-            occupied ^= 1 << lane;
-            let slot = u * UNIT + lane;
-            let (Some(last), Some(i)) = (end, old.quotient_at(slot as u64)) else {
-                debug_assert!(false, "occupied bits and run ends disagree");
-                break;
-            };
-            end = ends.next(&mut table.dir);
-            let run = Run {
-                slot,
-                start: end.map_or(slot, |e| slot.max(e + 1)),
-                end: last,
-            };
-            let len = last + 1 - run.start;
-            if !doubling {
-                write -= len;
-                move_up(table, &mut buf.run, run.start, write, len);
-                packed.close_run(&mut table.dir, new.slot_of(i) as usize, write + len);
-                continue;
-            }
-            let lens = if len <= CHUNK {
-                double_short_run(table, &mut buf, run, i & 1 == 1, new, write)
-            } else {
-                double_long_run(table, &mut buf, run, i & 1 == 1, new, write)
-            };
-            for d in [1, 0] {
-                if lens[d] > 0 {
-                    let slot = new.slot_of(2 * i + d as u64) as usize;
-                    packed.close_run(&mut table.dir, slot, write);
-                    write -= lens[d];
-                }
+        let lens = if len <= CHUNK {
+            double_short_run(table, &mut buf, run, i & 1 == 1, new, write)
+        } else {
+            double_long_run(table, &mut buf, run, i & 1 == 1, new, write)
+        };
+        for d in [1, 0] {
+            if lens[d] > 0 {
+                let slot = new.slot_of(2 * i + d as u64) as usize;
+                packed.close_run(&mut table.dir, slot, write);
+                write -= lens[d];
             }
         }
     }
@@ -441,14 +358,12 @@ fn double_long_run(
         // holding a large share of the table.
         let split = partition(table, run, to);
         debug_assert_eq!(split, kids.entries[0]);
-        move_up(
-            table,
-            &mut buf.run,
-            run.start + split,
-            second,
-            kids.entries[1],
-        );
-        move_up(table, &mut buf.run, run.start, first, kids.entries[0]);
+        table
+            .dir
+            .move_up(&mut buf.run, run.start + split, second, kids.entries[1]);
+        table
+            .dir
+            .move_up(&mut buf.run, run.start, first, kids.entries[0]);
     }
     for (d, base) in [first, second].into_iter().enumerate() {
         let marks = kids.marks[d].encode(to);
@@ -533,96 +448,4 @@ fn rotate(table: &mut Table, lo: usize, mid: usize, hi: usize) {
             table.dir.set(b - 1 - k, x);
         }
     }
-}
-
-/// Copies `len` slots to an equal or higher position.
-fn move_up(table: &mut Table, buf: &mut [u32; CHUNK], from: usize, to: usize, mut len: usize) {
-    debug_assert!(from <= to);
-    if from == to {
-        return;
-    }
-    while len > 0 {
-        let n = len.min(CHUNK);
-        len -= n;
-        table.dir.read(from + len, 32, &mut buf[..n]);
-        table.dir.write(to + len, &buf[..n]);
-    }
-}
-
-/// Copies `len` slots to a lower position.
-fn move_down(table: &mut Table, buf: &mut [u32; CHUNK], from: usize, to: usize, len: usize) {
-    for done in (0..len).step_by(CHUNK) {
-        let n = (len - done).min(CHUNK);
-        table.dir.read(from + done, 32, &mut buf[..n]);
-        table.dir.write(to + done, &buf[..n]);
-    }
-}
-
-/// Moves every run down to its final position, lowest first, and rebuilds the
-/// offsets. Returns the slot after the last run.
-///
-/// The runs are packed from `read` on, or `read` is 0 and each is where it belongs
-/// or right after the one before. `marks` may shorten a run: it returns where the
-/// marker section starts and a new one that is no longer. A run left with no slots
-/// disappears.
-///
-/// No run ends later than before, so a word of run ends has been taken out of
-/// storage by the time the first new bit goes into it.
-pub(crate) fn spread(
-    table: &mut Table,
-    mut read: usize,
-    mut marks: impl FnMut(&Table, Run) -> Option<(usize, SlotBuf<MAX_MARK_SLOTS>)>,
-) -> usize {
-    let mut buf = [0; CHUNK];
-    let mut ends = BitsOut::new(Directory::set_ends);
-    let (mut unit, mut bits) = (read / UNIT, 0);
-    if unit < table.dir.units() {
-        bits = table.dir.ends(unit);
-        table.dir.set_ends(unit, 0);
-    }
-    let mut next = 0;
-    for u in 0..table.dir.units() {
-        let reach = usize::saturating_sub(next, u * UNIT);
-        table.put_offset(u, reach);
-        let mut occupied = table.dir.occupied(u);
-        while occupied != 0 {
-            let slot = u * UNIT + occupied.trailing_zeros() as usize;
-            occupied &= occupied - 1;
-            while bits == 0 {
-                unit += 1;
-                bits = table.dir.ends(unit);
-                table.dir.set_ends(unit, 0);
-            }
-            let end = unit * UNIT + bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            read = read.max(slot);
-            let start = slot.max(next);
-            debug_assert!(start <= read);
-            let run = Run {
-                slot,
-                start: read,
-                end,
-            };
-            let new = marks(table, run);
-            let mut len = new.as_ref().map_or(end + 1, |&(at, _)| at) - read;
-            if start != read {
-                move_down(table, &mut buf, read, start, len);
-            }
-            if let Some((_, new)) = new {
-                table.dir.write(start + len, new.as_slice());
-                len += new.as_slice().len();
-                debug_assert!(read + len <= end + 1);
-            }
-            read = end + 1;
-            if len > 0 {
-                next = start + len;
-                ends.set(&mut table.dir, next - 1);
-            } else {
-                let others = table.dir.occupied(u) & !(1 << (slot % UNIT));
-                table.dir.set_occupied(u, others);
-            }
-        }
-    }
-    ends.flush(&mut table.dir);
-    next
 }

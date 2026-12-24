@@ -9,10 +9,10 @@
 //! A slot is free exactly if all runs whose canonical slot does not exceed it
 //! end before it.
 
-use crate::codec::mask;
+use crate::codec::{mask, SlotBuf, MAX_MARK_SLOTS};
 use crate::error::Error;
 use crate::rank_select::select;
-use crate::storage::{Directory, SATURATED, UNIT};
+use crate::storage::{Directory, CHUNK, SATURATED, UNIT};
 
 #[cfg(test)]
 thread_local! {
@@ -362,6 +362,73 @@ impl Table {
         }
     }
 
+    /// Moves every run down to its final position, lowest first, and rebuilds the
+    /// offsets. Returns the slot after the last run.
+    ///
+    /// The runs are packed from `read` on, or `read` is 0 and each is where it belongs
+    /// or right after the one before. `marks` may shorten a run: it returns where the
+    /// marker section starts and a new one that is no longer. A run left with no slots
+    /// disappears. [`used`](Self::used) is up to the caller.
+    ///
+    /// No run ends later than before, so a word of run ends has been taken out of
+    /// storage by the time the first new bit goes into it.
+    pub fn spread(
+        &mut self,
+        mut read: usize,
+        mut marks: impl FnMut(&Self, Run) -> Option<(usize, SlotBuf<MAX_MARK_SLOTS>)>,
+    ) -> usize {
+        let mut buf = [0; CHUNK];
+        let mut ends = BitsOut::new(Directory::set_ends);
+        let (mut unit, mut bits) = (read / UNIT, 0);
+        if unit < self.dir.units() {
+            bits = self.dir.ends(unit);
+            self.dir.set_ends(unit, 0);
+        }
+        let mut next = 0;
+        for u in 0..self.dir.units() {
+            let reach = usize::saturating_sub(next, u * UNIT);
+            self.put_offset(u, reach);
+            let mut occupied = self.dir.occupied(u);
+            while occupied != 0 {
+                let slot = u * UNIT + occupied.trailing_zeros() as usize;
+                occupied &= occupied - 1;
+                while bits == 0 {
+                    unit += 1;
+                    bits = self.dir.ends(unit);
+                    self.dir.set_ends(unit, 0);
+                }
+                let end = unit * UNIT + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                read = read.max(slot);
+                let start = slot.max(next);
+                debug_assert!(start <= read);
+                let run = Run {
+                    slot,
+                    start: read,
+                    end,
+                };
+                let new = marks(self, run);
+                let mut len = new.as_ref().map_or(end + 1, |&(at, _)| at) - read;
+                self.dir.move_down(&mut buf, read, start, len);
+                if let Some((_, new)) = new {
+                    self.dir.write(start + len, new.as_slice());
+                    len += new.as_slice().len();
+                    debug_assert!(read + len <= end + 1);
+                }
+                read = end + 1;
+                if len > 0 {
+                    next = start + len;
+                    ends.set(&mut self.dir, next - 1);
+                } else {
+                    let others = self.dir.occupied(u) & !(1 << (slot % UNIT));
+                    self.dir.set_occupied(u, others);
+                }
+            }
+        }
+        ends.flush(&mut self.dir);
+        next
+    }
+
     pub fn clear(&mut self) {
         self.dir.zero();
         self.used = 0;
@@ -445,48 +512,118 @@ pub(crate) struct RunsDown {
     occupied: u64,
     ends_unit: usize,
     ends: u64,
-    /// Where the next run ends.
+    /// Where the next run ends, if that has been looked up.
     end: Option<usize>,
+}
+
+/// The bitmap a word belongs to.
+#[derive(Clone, Copy)]
+enum Bitmap {
+    Occupied,
+    Ends,
 }
 
 impl RunsDown {
     pub fn new(table: &Table) -> Self {
         let units = table.dir.units();
-        let mut runs = Self {
+        Self {
             unit: units,
             occupied: 0,
             ends_unit: units,
             ends: 0,
             end: None,
-        };
-        runs.end = runs.lower_end(table);
-        runs
-    }
-
-    fn lower_end(&mut self, table: &Table) -> Option<usize> {
-        while self.ends == 0 {
-            self.ends_unit = self.ends_unit.checked_sub(1)?;
-            self.ends = table.dir.ends(self.ends_unit);
         }
-        let lane = 63 - self.ends.leading_zeros() as usize;
-        self.ends ^= 1 << lane;
-        Some(self.ends_unit * UNIT + lane)
     }
 
     /// The highest run not visited yet. Neither bitmap may have changed since the
     /// cursor was made.
     pub fn next(&mut self, table: &Table) -> Option<Run> {
+        self.step(|map, u| match map {
+            Bitmap::Occupied => table.dir.occupied(u),
+            Bitmap::Ends => table.dir.ends(u),
+        })
+    }
+
+    /// Like [`next`](Self::next), but every word of both bitmaps is zero in storage
+    /// once the cursor has reached it. From then on it may be written again. After
+    /// the last run both bitmaps have been taken out completely.
+    #[inline]
+    pub fn take_next(&mut self, table: &mut Table) -> Option<Run> {
+        let dir = &mut table.dir;
+        self.step(|map, u| {
+            let (bits, clear): (_, fn(&mut Directory, usize, u64)) = match map {
+                Bitmap::Occupied => (dir.occupied(u), Directory::set_occupied),
+                Bitmap::Ends => (dir.ends(u), Directory::set_ends),
+            };
+            if bits != 0 {
+                clear(dir, u, 0);
+            }
+            bits
+        })
+    }
+
+    /// Visits one run. `word` is asked for each word of either bitmap once.
+    #[inline]
+    fn step(&mut self, mut word: impl FnMut(Bitmap, usize) -> u64) -> Option<Run> {
         while self.occupied == 0 {
             self.unit = self.unit.checked_sub(1)?;
-            self.occupied = table.dir.occupied(self.unit);
+            self.occupied = word(Bitmap::Occupied, self.unit);
         }
         let lane = 63 - self.occupied.leading_zeros() as usize;
         self.occupied ^= 1 << lane;
         let slot = self.unit * UNIT + lane;
-        let end = self.end?;
-        self.end = self.lower_end(table);
+        // Only the first run has not been looked up by the one above it.
+        let end = self.end.or_else(|| self.lower_end(&mut word));
+        debug_assert!(end.is_some(), "more occupied slots than run ends");
+        let end = end?;
+        self.end = self.lower_end(&mut word);
         let start = self.end.map_or(slot, |e| slot.max(e + 1));
         Some(Run { slot, start, end })
+    }
+
+    #[inline]
+    fn lower_end(&mut self, word: &mut impl FnMut(Bitmap, usize) -> u64) -> Option<usize> {
+        while self.ends == 0 {
+            self.ends_unit = self.ends_unit.checked_sub(1)?;
+            self.ends = word(Bitmap::Ends, self.ends_unit);
+        }
+        let lane = 63 - self.ends.leading_zeros() as usize;
+        self.ends ^= 1 << lane;
+        Some(self.ends_unit * UNIT + lane)
+    }
+}
+
+/// Collects bits written in monotone order into whole words. Each word written
+/// must be zero in storage beforehand.
+pub(crate) struct BitsOut {
+    unit: usize,
+    bits: u64,
+    store: fn(&mut Directory, usize, u64),
+}
+
+impl BitsOut {
+    pub fn new(store: fn(&mut Directory, usize, u64)) -> Self {
+        Self {
+            unit: 0,
+            bits: 0,
+            store,
+        }
+    }
+
+    #[inline]
+    pub fn set(&mut self, dir: &mut Directory, p: usize) {
+        if p / UNIT != self.unit {
+            self.flush(dir);
+            self.unit = p / UNIT;
+        }
+        self.bits |= 1 << (p % UNIT);
+    }
+
+    pub fn flush(&mut self, dir: &mut Directory) {
+        if self.bits != 0 {
+            (self.store)(dir, self.unit, self.bits);
+            self.bits = 0;
+        }
     }
 }
 
