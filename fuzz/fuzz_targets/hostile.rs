@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
         .with_max_q(11);
     let mut f = ZenoFilter::new(cfg).unwrap();
     let mut len = 0;
-    for (k, op) in ops.chunks_exact(3).take(600).enumerate() {
+    for (k, op) in ops.as_chunks::<3>().0.iter().take(600).enumerate() {
         let h = u64::from(op[1]) << 56 | u64::from(op[2]) << 48;
         match op[0] % 8 {
             0..=2 => len += u64::from(f.insert_hash(h).is_ok()),

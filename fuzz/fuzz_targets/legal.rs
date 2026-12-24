@@ -27,7 +27,7 @@ fuzz_target!(|data: &[u8]| {
         .with_load_permille(permille);
     let mut s = Lockstep::new(cfg, regime);
     let mut live = Vec::new();
-    for (k, op) in ops.chunks_exact(3).take(600).enumerate() {
+    for (k, op) in ops.as_chunks::<3>().0.iter().take(600).enumerate() {
         match op[0] % 8 {
             0..=2 => {
                 if s.step(Op::Insert(digest(&op[1..]))) {
