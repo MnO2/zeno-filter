@@ -222,6 +222,10 @@ removal at once, this crate settles them at the next doubling.
 Removing is quicker, the next doubling takes up to four times as long, and until then
 more absent keys test positive. Afterwards both variants are identical.
 
+These runs predate the clean-up that takes time linear in the table (24 December, D16 in
+[decisions.md](decisions.md)). It shortens the next doubling of this crate, most of all
+with 4-bit slots, so that column is too high. The table has not been measured again.
+
 ## Where this crate loses
 
 - **Bloom filter, inserts only.** 34 ns per insert against 159–377 ns, with similar

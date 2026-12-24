@@ -3,11 +3,14 @@
 //! A step is split so that everything that can fail happens before anything is
 //! overwritten:
 //!
-//! 1. [`plan`] reads the table once and computes the exact slots needed. Runs that
-//!    cannot be rewritten without losing digests end the step here.
-//! 2. [`prepare`] appends data blocks and, when slots get wider, re-lays out
-//!    existing blocks one at a time. The table stays readable throughout; if an
-//!    allocation fails the old geometry simply remains in force.
+//! 1. [`prepare`] appends the data blocks that every step to the new geometry needs
+//!    and, when slots get wider, re-lays out existing blocks one at a time. The
+//!    table stays readable throughout; if an allocation fails the old geometry
+//!    simply remains in force. This comes first because it does not read the runs:
+//!    a filter that is out of memory refuses inserts without a pass over the table.
+//! 2. [`plan`] reads the table once and computes the exact slots needed. Runs that
+//!    cannot be rewritten without losing digests end the step here. Clusters that
+//!    reach far past the canonical slots may need further blocks.
 //! 3. [`commit`] moves the runs. It allocates nothing and cannot fail:
 //!    * [`gather`] walks runs from the highest quotient down, rewrites each for
 //!      the new geometry and packs the results against the top of the planned
@@ -176,35 +179,30 @@ pub(crate) fn plan(
     Ok(p)
 }
 
-/// Acquires everything `commit` needs. Returns the largest number of bytes that
-/// existed in two layouts at once.
+/// Acquires what every step to `new` needs, whatever the table holds. Returns the
+/// largest number of bytes that existed in two layouts at once.
 ///
 /// # Errors
 ///
 /// Allocation or layout limits. The table still holds the same runs at the same
-/// slots; blocks already laid out for wider slots stay that way and are reused
-/// by the next attempt.
-pub(crate) fn prepare(table: &mut Table, new: &Geometry, plan: &Plan) -> Result<usize, Error> {
-    let slots = layout_slots(new, plan.top as u64)?;
+/// slots. Appended blocks are left for the caller to drop; blocks already laid out
+/// for wider slots stay that way and are reused by the next attempt. So failing
+/// again takes time proportional to the directory only.
+pub(crate) fn prepare(table: &mut Table, new: &Geometry) -> Result<usize, Error> {
     let before = table.dir.blocks();
-    table.dir.extend_to(slots / UNIT, new.w)?;
+    table.dir.reserve_to(layout_slots(new, 0)? / UNIT, new.w)?;
     let mut scratch = 0;
     if new.w != table.width {
         for k in 0..before {
-            match table.dir.widen_block(k, new.w) {
-                Ok(n) => scratch = scratch.max(n),
-                Err(e) => {
-                    table.dir.truncate(before);
-                    return Err(e);
-                }
-            }
+            scratch = scratch.max(table.dir.widen_block(k, new.w)?);
         }
     }
+    table.dir.fill_reserved();
     Ok(scratch)
 }
 
-/// Rewrites the table for `new`. Requires a successful `prepare` with the plan
-/// of exactly this step.
+/// Rewrites the table for `new`. Requires a successful `prepare`, the plan of
+/// exactly this step, and at least `plan.top` slots.
 pub(crate) fn commit(table: &mut Table, old: &Geometry, new: &Geometry, plan: &Plan) {
     // Use spare slots that exist anyway to avoid reordering long runs in place.
     let top = plan.clear_top.min(table.dir.slots());

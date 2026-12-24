@@ -96,3 +96,9 @@ mod void;
 pub use config::{Config, ConfigError, Regime};
 pub use error::{Error, InvariantError, InvariantKind};
 pub use filter::{Stats, ZenoFilter};
+
+/// Runs the examples of both READMEs as documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+#[doc = include_str!("../README.zh-TW.md")]
+struct Readme;

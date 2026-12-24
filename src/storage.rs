@@ -76,7 +76,8 @@ fn gate() -> Result<(), Error> {
 }
 
 impl DataBlock {
-    fn zeroed(units: usize, width: u8) -> Result<Self, Error> {
+    /// Memory for `units` units. Holds none until [`fill`](Self::fill).
+    fn reserved(units: usize, width: u8) -> Result<Self, Error> {
         let len = units
             .checked_mul(stride(width))
             .filter(|&n| n <= isize::MAX as usize)
@@ -86,8 +87,12 @@ impl DataBlock {
         bytes
             .try_reserve_exact(len)
             .map_err(|_| Error::Allocation)?;
-        bytes.resize(len, 0);
         Ok(Self { bytes, width })
+    }
+
+    /// Puts `units` empty units into the memory reserved for them.
+    fn fill(&mut self, units: usize) {
+        self.bytes.resize(units * stride(self.width), 0);
     }
 
     fn units(&self) -> usize {
@@ -167,30 +172,53 @@ impl Directory {
     /// Appends data blocks until at least `units` exist. On failure nothing is
     /// kept.
     pub fn extend_to(&mut self, units: usize, width: u8) -> Result<(), Error> {
+        if units <= self.units {
+            // Nearly every insert ends up here.
+            return Ok(());
+        }
         let before = self.blocks.len();
-        let r = self.try_extend(units, width);
-        if r.is_err() {
+        let r = self.reserve_to(units, width);
+        if r.is_ok() {
+            self.fill_reserved();
+        } else {
             self.truncate(before);
         }
         r
     }
 
-    fn try_extend(&mut self, units: usize, width: u8) -> Result<(), Error> {
-        while self.units < units {
+    /// Acquires the memory [`extend_to`](Self::extend_to) needs without touching
+    /// it, so failing takes no longer for large blocks. The new blocks hold no units
+    /// until [`fill_reserved`](Self::fill_reserved). On failure, and if they are not
+    /// wanted after all, the caller drops them with [`truncate`](Self::truncate).
+    pub fn reserve_to(&mut self, units: usize, width: u8) -> Result<(), Error> {
+        let mut reserved = self.units;
+        while reserved < units {
             if self.blocks.len() == self.blocks.capacity() {
                 gate()?;
                 self.blocks.try_reserve(1).map_err(|_| Error::Allocation)?;
             }
-            let block = DataBlock::zeroed(units_in(self.blocks.len()), width)?;
-            self.units += block.units();
-            self.blocks.push(block);
+            let more = units_in(self.blocks.len());
+            self.blocks.push(DataBlock::reserved(more, width)?);
+            reserved += more;
         }
         Ok(())
     }
 
-    /// Drops every data block from index `keep` on.
+    /// Makes all reserved blocks usable. Allocates nothing.
+    pub fn fill_reserved(&mut self) {
+        for (k, b) in self.blocks.iter_mut().enumerate().rev() {
+            if b.units() > 0 {
+                break;
+            }
+            b.fill(units_in(k));
+            self.units += b.units();
+        }
+    }
+
+    /// Drops every data block from index `keep` on. Nothing may be stored there.
     pub fn truncate(&mut self, keep: usize) {
         for b in self.blocks.drain(keep..) {
+            debug_assert!(b.bytes.iter().all(|&v| v == 0), "dropped slots in use");
             self.units -= b.units();
         }
     }
@@ -202,7 +230,8 @@ impl Directory {
         if old.width >= width {
             return Ok(0);
         }
-        let mut new = DataBlock::zeroed(old.units(), width)?;
+        let mut new = DataBlock::reserved(old.units(), width)?;
+        new.fill(old.units());
         let (from, to) = (old.width as usize, width as usize);
         let pairs = old
             .bytes

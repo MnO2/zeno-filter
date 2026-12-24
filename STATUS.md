@@ -225,12 +225,35 @@
 | 速度 | 四分之三的 void 待清理時，w=4、2^20 槽由 238 降到 39 ms，2^22 槽由 2,207 降到 164 ms。一般擴張的指令數多 0%～0.4%。幾乎全空的表格，那一次倍增慢 2%～9% | 一次性腳本，未收進專案 |
 
 - `docs/benchmarks.md` 的數字沒有重跑。
-- 首次在 GitHub 上執行的 `fuzz` 工作（`a6479a9`）失敗在 clippy 那一步。GitHub 用 Rust 1.101，本機的 1.97 沒有問題，改用 1.100.1 就重現：新規則 `chunks_exact_to_as_chunks` 擋下兩個目標，而 `fuzz/Cargo.toml` 沒有宣告最低版本，所以規則會套用。已改用 `as_chunks`，在 1.97、1.100.1 與 nightly 1.99 都通過。看不到 GitHub 的完整紀錄，1.101 上也還沒跑過，原因相同是推定。
+- 首次在 GitHub 上執行的 `fuzz` 工作（`a6479a9`）失敗在 clippy 那一步。GitHub 用 Rust 1.101，本機的 1.97 沒有問題，改用 1.100.1 就重現：新規則 `chunks_exact_to_as_chunks` 擋下兩個目標，而 `fuzz/Cargo.toml` 沒有宣告最低版本，所以規則會套用。已改用 `as_chunks`，在 1.97、1.100.1 與 nightly 1.99 都通過。看不到 GitHub 的完整紀錄，原因相同是推定。修正後的 `bb73fc5` 在 GitHub 上通過。
+
+## 記憶體不足時不再先掃整張表　2026-12-24
+
+**問題**　檢視整個專案後，沒有找到會影響答案的錯誤，但有三類小問題：記憶體不足時，每次被拒的插入都先讀完整張表才發現配置不到；幾處文件落後於現況；工具有幾個小缺口。
+
+**修正**　`grow_one` 改為先保留必要的 block、變寬、清零，再清理延遲的刪除並規劃。公開介面、答案與每個槽的內容不變。取捨與量測見 `docs/decisions.md` D17。
+
+| 項目 | 結果 | 重跑 |
+|---|---|---|
+| 總驗收 | 通過，含 Lean 稽核與共同向量。定理與向量未變，新的落差見 `lean/REFINEMENT.md` 第 12 點 | `./scripts/check.sh candidate` |
+| 新測試 | `growth_allocates_before_it_reads`、`growth_makes_room_for_a_long_tail` | `cargo test --lib` |
+| 突變 | 新增 3 個，44 個全部被抓到。`no-room-for-tail` 起初存活：規劃後補 block 的路沒有測試走到，補上第二項測試後抓到 | `python3 scripts/mutants.py` |
+| 長歷史 | 5,000 × 10,000 次操作，種子 88120001，通過 | `ZENO_SOAK_CASES=5000 ZENO_SOAK_SEED=88120001 cargo test --release --test soak -- --ignored` |
+| Fuzz | 兩個目標各 60 秒，`legal` 152,903 次、`hostile` 282,733 次，無失敗。遠短於 M7 的 30 分鐘 | `cargo +nightly fuzz run legal`（另有 `hostile`） |
+| Miri、MSRV 1.85 | 通過。Miri 只跑 `tests/small.rs` | `cargo +nightly miri test --test small`、`cargo +1.85 test --all-features --lib --tests` |
+| 速度 | 2^22 槽時，被拒的插入由 8.8 ms 降到低於 0.05 µs，變寬失敗時由 53 ms 降到 8 µs。成功的插入與擴張，指令數多 0.1%～0.5% | 一次性腳本，未收進專案 |
+
+- `bench.py` 先檢查全部項目名稱，再開始建置與量測。
+- 兩份 README 的範例納入 `cargo test`（`src/lib.rs` 的 `Readme`）。
+- `nightly.yml`：fuzz 接續前一晚的語料，跑完以 `cargo fuzz cmin` 精簡；長歷史由 1,000 組增為 50,000 組，種子間隔同步加大，避免相鄰兩晚重疊。精簡指令在本機試過，快取要等 GitHub 執行才知道。
+- 更新兩份 README 的突變數與 CI 平台、`ROADMAP.md` 的 M7，並在 `docs/benchmarks.md` 註明「Removing old entries」是 D16 之前量的。數字沒有重跑。
+
+**CI**　前一個 commit `bb73fc5` 的 `ci` 全部通過（[執行紀錄](https://github.com/MnO2/zeno-filter/actions/runs/51644058803)），包括首次等到執行機的 macOS 15 工作，以及 Linux 上的 41 個突變。`nightly` 於同日在 `50b9bf0` 首次執行並通過（長歷史 1,000 × 10,000 次操作，兩個 fuzz 目標各 30 分鐘）。
 
 ## 尚未驗證
 
 - **Linux、x86-64 的效能**　功能測試已在 CI 通過，速度與記憶體沒有量測。
-- **GitHub Actions 的 macOS 工作**　到 `a6479a9` 為止每次都等不到執行機，約 15 分鐘後被取消，因此 `ci` 整體顯示失敗。`nightly.yml` 已於 2026-12-24 在 Linux 上首次執行並通過（`50b9bf0`：長歷史 1,000 × 10,000 次操作，兩個 fuzz 目標各 30 分鐘）。
+- **上一節的改動在 GitHub 上的結果**　還沒推送。3 個新突變沒有在 Linux 上跑過，`nightly.yml` 的語料快取與加量後的長歷史也沒有在 GitHub 上執行過。
 - **E6（並行）、E8（儲存引擎）、VM**　依規格另案，未做。
 - **Aleph、InfiniFilter 對照**　沒有可用的基線，E5、E7 以立即刪除版、整表複製版、可擴充 Bloom 與固定容量版代替。
 - **硬體快取失誤計數**　macOS 需要額外權限，E4 只量時間與大小。

@@ -14,7 +14,8 @@ use crate::table::Table;
 
 /// [`ZenoFilter::grow_one`], but builds the grown table next to the old one.
 pub(crate) fn grow_out_of_place(f: &mut ZenoFilter) -> Result<(), Error> {
-    let (new, plan) = f.plan_growth()?;
+    let new = f.geo.next()?;
+    let plan = f.plan_growth(&new)?;
     let table = copy(&f.table, &f.geo, &new, &plan)?;
     f.peak_scratch = f.peak_scratch.max(f.table.dir.capacity_bytes() as u64);
     f.table = table;

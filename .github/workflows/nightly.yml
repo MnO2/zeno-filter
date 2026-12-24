@@ -11,11 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: 1000 histories of 10000 edits, new seeds every night
+      # About a quarter of an hour. The seeds of two nights must not overlap.
+      - name: 50000 histories of 10000 edits, new seeds every night
         run: cargo test --locked --release --test soak -- --ignored
         env:
-          ZENO_SOAK_CASES: 1000
-          ZENO_SOAK_SEED: ${{ github.run_number }}000
+          ZENO_SOAK_CASES: 50000
+          ZENO_SOAK_SEED: ${{ github.run_number }}00000
 
   fuzz:
     runs-on: ubuntu-24.04
@@ -27,7 +28,16 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - run: cargo install cargo-fuzz --locked
+      # Every night goes on from the inputs of the last one that passed. A saved
+      # cache never changes, hence the new key each time.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-${{ matrix.target }}-
       - run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1800 -max_len=1800
+      - name: drop inputs that add no coverage
+        run: cargo +nightly fuzz cmin ${{ matrix.target }} -- -max_len=1800
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

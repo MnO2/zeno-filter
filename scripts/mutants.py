@@ -101,7 +101,14 @@ MUTANTS = {
     "offset-off-by-one": ("growth.rs", "let reach = usize::saturating_sub(next, u * UNIT);",
                           "let reach = usize::saturating_sub(next, u * UNIT + 1);"),
     "stale-offset": ("table.rs", "known = Some((next, ends));", "known = Some((next + 1, ends));"),
-    "keep-partial-blocks": ("growth.rs", "                    table.dir.truncate(before);\n", ""),
+    "keep-partial-blocks": ("filter.rs", "            self.table.dir.truncate(blocks);\n", ""),
+    # Lack of memory must show before any work proportional to the table.
+    "read-before-allocating": ("filter.rs", "        let mut scratch = growth::prepare(&mut self.table, &new)?;\n",
+                               "        self.plan_growth(&new)?;\n"
+                               "        let mut scratch = growth::prepare(&mut self.table, &new)?;\n"),
+    "zero-before-widening": ("growth.rs", "    table.dir.reserve_to(layout_slots(new, 0)?",
+                             "    table.dir.extend_to(layout_slots(new, 0)?"),
+    "no-room-for-tail": ("filter.rs", "        self.table.dir.extend_to(slots / UNIT, new.w)?;\n", "        let _ = slots;\n"),
     # Damaged data must stop a step before anything moves.
     "double-over-damage": ("growth.rs", "    if it.broken {\n        return None;\n    }\n", ""),
     "skip-run-at-gap": ("growth.rs", "let i = old.quotient_at(run.slot as u64).ok_or(Error::Corrupted)?;",

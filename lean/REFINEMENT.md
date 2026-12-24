@@ -45,7 +45,7 @@ cargo test --features internals --test lean_vectors
 | P6 | `plan_fits` `gather_refines` `unread_prefix_protected` `backward_cursor_decreases` `spread_refines` `migrate_once` | 在規劃的頂端之內，原地搬移不覆寫未讀資料，每個 run 恰好到位一次 | `growth::{plan,gather,spread}` | `in_place_equals_out_of_place` |
 | P6 | `compact_refines` | 每個 run 都不變長時，一趟往左壓緊不會覆寫還沒讀的 run，空的 run 消失，其餘恰好到位 | `growth::spread`（由 `void::recount_inside` 呼叫） | `spreading_closes_gaps` |
 | P6 | `stretch_preserves` `sacrifice_refines` | 改寫後的 run 列表就是新狀態的實體映像 | `commit` | 同上與共同向量 |
-| P6 | `error_preserves_live` | 變寬中途停在任何一塊，所有槽的內容不變 | `growth::prepare` | `every_allocation_can_fail` |
+| P6 | `error_preserves_live` | 變寬中途停在任何一塊，所有槽的內容不變 | `growth::prepare` | `every_allocation_can_fail`、`growth_allocates_before_it_reads` |
 | P6 | `image_wf` `physical_run` | 經 offset、rank/select 與解碼查到的 run，正是狀態中的 run | 整體布局 | 共同向量逐槽比對 |
 | P7 | `run_trace_refines` `query_no_false_negatives` `len_matches_live` `legal_step_succeeds` | 端到端 | `filter.rs` | `tests/contract.rs`、`tests/models.rs` |
 | P7 | `clean_refines` `clean_query_le` | 不倍增也能清理：每個有效 digest 仍有 token，此後沒有待清理的刪除，誤報只減不增 | `ZenoFilter::{make_room,stop_deferring}` | `churn_at_the_limit`、共同向量 `full-r1` `full-r2` |
@@ -71,3 +71,4 @@ cargo test --features internals --test lean_vectors
 9. 模型的「當場結清」是刪除後掃過全部 quotient 的 `clean`；Rust 的 `remove_shortest` 只找出最短的 void 並改它覆蓋的 run。兩者結果相同只有逐槽測試。
 10. 模型的狀態一律可解碼，occupied 與 run-end 必定成對，沒有損壞的資料。`Error::Corrupted` 的各條路徑（`docs/decisions.md` D15）只有測試；合法狀態必定通過 `Table::checked_runs`，也只有測試。
 11. 清理的三段各自有證明：標記的配對與重算、端點原地改小、run 往左壓緊。沒有一條定理把它們合成「記憶體中的清理得到 `clean` 的實體映像」，靠 `settling_matches_the_definition` 與共同向量連接。模型的第一趟先收集全部配對再一次扣除端點，Rust 邊走邊扣。
+12. 模型不含 block 的配置順序。Rust 先附加空的 block、變寬，再清理與規劃，失敗時丟掉附加的 block（`docs/decisions.md` D17）。清理不會用到它們，依據是 `compact_refines` 的往左壓緊，但「丟掉後內容不變」只有測試與 `debug_assert`。

@@ -292,9 +292,22 @@ impl ZenoFilter {
     /// [`Error::Allocation`]. [`Error::Corrupted`] if the stored runs do not add up,
     /// or one that the step has to rewrite does not decode.
     pub fn grow_one(&mut self) -> Result<(), Error> {
-        let (new, plan) = self.plan_growth()?;
+        let new = self.geo.next()?;
+        let blocks = self.table.dir.blocks();
+        let grown = self.grow_to(new);
+        if grown.is_err() {
+            self.table.dir.truncate(blocks);
+        }
+        grown
+    }
+
+    /// Leaves blocks it has appended behind if it fails.
+    fn grow_to(&mut self, new: Geometry) -> Result<(), Error> {
         let directory = self.table.dir.directory_bytes();
-        let mut scratch = growth::prepare(&mut self.table, &new, &plan)?;
+        let mut scratch = growth::prepare(&mut self.table, &new)?;
+        let plan = self.plan_growth(&new)?;
+        let slots = growth::layout_slots(&new, plan.top as u64)?;
+        self.table.dir.extend_to(slots / UNIT, new.w)?;
         if self.table.dir.directory_bytes() != directory {
             // The directory may have been reallocated.
             scratch = scratch.max(directory);
@@ -305,16 +318,13 @@ impl ZenoFilter {
         Ok(())
     }
 
-    /// Settles deferred deletes if the next step needs exact marks, then sizes
+    /// Settles deferred deletes if the step to `new` needs exact marks, then sizes
     /// the step.
-    fn plan_growth(&mut self) -> Result<(Geometry, growth::Plan), Error> {
-        let new = self.geo.next()?;
-        growth::layout_slots(&new, 0)?;
+    fn plan_growth(&mut self, new: &Geometry) -> Result<growth::Plan, Error> {
         if new.q != self.geo.q {
             self.settle()?;
         }
-        let plan = growth::plan(&self.table, &self.geo, &new, self.marker_slots as usize)?;
-        Ok((new, plan))
+        growth::plan(&self.table, &self.geo, new, self.marker_slots as usize)
     }
 
     fn finish_growth(&mut self, new: Geometry, plan: &growth::Plan) {

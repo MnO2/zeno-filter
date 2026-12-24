@@ -285,13 +285,14 @@ def command(*cmd):
 
 def main():
     suites, broken = sys.argv[1:] or ["smoke"], 0
+    plan = [(suite, list(cases(suite))) for suite in suites]
+    unknown = [suite for suite, found in plan if not found]
+    if unknown:
+        raise SystemExit("unknown suite " + ", ".join(unknown))
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         ident = source_id(build(tmp))
-        for suite in suites:
-            found = list(cases(suite))
-            if not found:
-                raise SystemExit(f"unknown suite {suite}")
+        for suite, found in plan:
             for name, jobs, summary, parallel in found:
                 began, load = time.time(), os.getloadavg()
                 with ThreadPoolExecutor(4 if parallel else 1) as pool:
